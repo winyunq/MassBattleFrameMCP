@@ -385,9 +385,9 @@ async def unit_write(unit_path: str, unit_data: Any, save_assets: bool = True) -
     """Write the requested fields of an existing unit.
     Target the Actor Source Blueprint for routine edits or a unit DataAsset for direct edits to that asset. Fields omitted from the patch keep their current values.
     UnitPath: Unreal object path of the Actor Source Blueprint or unit DataAsset.
-    UnitDataJson: Partial unit JSON using source property names. Use options.export_source=true to regenerate the linked unit when saving the Actor Source.
+    UnitDataJson: Partial unit JSON. Arrays replace the supplied list. options.export_source=true applies the requested fields to the linked unit. Changing a renderer, scene class or source_glb clears all prior animation slots before applying explicit slots. Use options.replace_model=true for a same-path rebuild. options.dry_run=true validates without writing.
     bSaveAssets: Save the edited asset to disk. When false, edit it only in memory.
-    Returns: Success or an error explaining which write failed."""
+    Returns: Success, asset_path, applicable, dry_run, no_change and model_reimported, or a write error."""
     return await get_connection().send_command(
         "MCP_UnitWrite",
         {"UnitPath": unit_path, "UnitDataJson": _json_arg(unit_data), "bSaveAssets": save_assets},

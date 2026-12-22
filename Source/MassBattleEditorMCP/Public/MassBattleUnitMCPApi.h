@@ -23,7 +23,8 @@ class MASSBATTLEEDITORMCP_API UMassBattleUnitMCPApi : public UBlueprintFunctionL
 
 public:
 	/** Shared implementation for the source Actor's Update action; no new MCP command. */
-	static FString UpdateSource(class AMassBattleUnitSource* Source, bool bSaveAssets, bool* OutExportChanged = nullptr);
+	static FString UpdateSource(class AMassBattleUnitSource* Source, bool bSaveAssets, bool* OutExportChanged = nullptr,
+		const TArray<TSharedPtr<FJsonObject>>* RequestedPatches = nullptr);
 	static FString DestroySourceUnit(class AMassBattleUnitSource* Source);
 	/// @brief 解析单位资产或源码 Actor 的实际单位配置。
 	static UMassBattleAgentConfigDataAsset* ResolveUnit(const FString& UnitPath, FString& OutError);
@@ -83,9 +84,9 @@ public:
 	 * @brief Write the requested fields of an existing unit.
 	 * @details Target the Actor Source Blueprint for routine edits or a unit DataAsset for direct edits to that asset. Fields omitted from the patch keep their current values.
 	 * @param[in] UnitPath Unreal object path of the Actor Source Blueprint or unit DataAsset.
-	 * @param[in] UnitDataJson Partial unit JSON using source property names. Use options.export_source=true to regenerate the linked unit when saving the Actor Source.
+	 * @param[in] UnitDataJson Partial unit JSON. Lists replace entire arrays. options.export_source=true applies supplied fields to the linked unit. A changed source_glb or model class clears old slots before explicit new assignments. Use options.replace_model=true to rebuild at the same path.
 	 * @param[in] bSaveAssets Save the edited asset to disk. When false, edit it only in memory.
-	 * @return Success or an error explaining which write failed.
+	 * @return Success with asset_path, applicable, dry_run, no_change and model_reimported, or a write error.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MassBattleEditorMCP|Unit")
 	static FString MCP_UnitWrite(const FString& UnitPath, const FString& UnitDataJson, bool bSaveAssets);

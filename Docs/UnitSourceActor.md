@@ -95,3 +95,15 @@ requires FogOfWar and UE 5.8; earlier engine versions have not been validated.
 `migrate_team_buffer_materials.py` reconnects the known authored materials and
 source demo. Validate the result by switching team colors in the actual game after
 restarting the editor to load the rebuilt plugin.
+
+## 按字段保存与换模型
+
+`unit_write` 只写提交的属性。数值 0、布尔值 false、空数组都会生效。列表按整个值替换，指定已有下标的路径只修改对应元素。保存源码时传入 `options.export_source=true`，同一次请求中的字段也会写入关联单位。即使源码数值已正确，导出单位上偏离的数值也会修正。没有提交的源码修改留给下次手动 Update。
+
+更换渲染类、绑定场景类、重建 VAT 或导入内容有变化的 GLB 时，先重置整个 `AnimShared.AnimData`，再应用本次明确指定的槽或本次烘焙的映射。空槽的索引为 -1。路径不变的模型重建可显式传入 `options.replace_model=true`。单独覆盖一个槽时，其他槽不变。
+
+```json
+{"Data":{"AnimShared":{"AnimData":{"IdleAnimData":{"Anim0":{"X":0}}}}},"options":{"export_source":true}}
+```
+
+在提供场景模型的 MassBattle 运行时上，向源码蓝图传入根字段 `source_glb`（本机 GLB 路径）即可通过 Interchange 导入独立场景。内容相同且绑定正确时保留当前动画。导入失败不会切换源码绑定。传入 `options.dry_run=true` 只检查请求、文件及导出目标，跳过导入、保存和导出。

@@ -26,7 +26,55 @@ def update(source):
 
 def apply_changes(path, changes):
     response = result(API.mcp_unit_write(path, json.dumps(changes), True))
-    assert response == {'success': True}, response
+    assert response['applicable'] and response['asset_path'], response
+    return response
+
+
+def read_group(path, key):
+    options = json.dumps({'object': key, 'include_defaults': True})
+    return result(API.mcp_unit_get(path, options))['Data'][key]
+
+
+def check_assignments():
+    export = {'export_source': True}
+    # BP and Mass disagree. Reasserting the BP value must repair only Current.
+    apply_changes(SOURCE, {'Health': {'Maximum': 380}})
+    apply_changes(SOURCE, {'Health': {'Current': 100}, 'options': export})
+    assert read(OUTPUT)['Current'] == 100 and read(OUTPUT)['Maximum'] == 350
+    apply_changes(SOURCE, {'Health': {'Current': 0}, 'options': export})
+    for path in (SOURCE, OUTPUT):
+        assert read(path)['Current'] == 0
+    apply_changes(SOURCE, {'options': export})
+    assert read(OUTPUT)['Maximum'] == 380
+    for count in (3, 1, 0):
+        apply_changes(SOURCE, {'Attack': {'PlaySound': [{} for _ in range(count)]}, 'options': export})
+        for path in (SOURCE, OUTPUT):
+            assert len(read_group(path, 'Attack')['PlaySound']) == count
+
+    def slots(path):
+        return read_group(path, 'AnimShared')['AnimData']
+
+    empty = slots(SOURCE)
+    filled = {group: {key: {'X': 5, 'Y': 2, 'Z': 11, 'W': 23} for key in values}
+              for group, values in empty.items()}
+    assert 'OtherAnimData' in filled and filled['OtherAnimData']
+    apply_changes(SOURCE, {'AnimShared': {'AnimData': filled}, 'options': export})
+    apply_changes(SOURCE, {'AnimShared': {'AnimData': {'IdleAnimData': {'Anim0': {'X': 0}}}}, 'options': export})
+    filled['IdleAnimData']['Anim0']['X'] = 0
+    for path in (SOURCE, OUTPUT):
+        assert slots(path) == filled
+    result(API.mcp_unit_write(SOURCE, json.dumps({'options': {
+        **export, 'dry_run': True, 'replace_model': True}}), False))
+    assert slots(SOURCE) == filled and slots(OUTPUT) == filled
+    apply_changes(SOURCE, {'options': {**export, 'replace_model': True}})
+    assert slots(SOURCE) == empty and slots(OUTPUT) == empty
+    apply_changes(SOURCE, {'AnimShared': {'AnimData': filled}, 'options': export})
+    apply_changes(SOURCE, {'options': {**export, 'replace_model': True},
+                           'AnimShared': {'AnimData': {'MoveAnimData': {'Anim0': {'X': 0}}}}})
+    empty['MoveAnimData']['Anim0']['X'] = 0
+    assert slots(SOURCE) == empty and slots(OUTPUT) == empty
+    apply_changes(SOURCE, {'Health': {'Maximum': 350, 'Current': 100}, 'options': {**export, 'replace_model': True}})
+    apply_changes(OUTPUT, {'Health': {'Current': 200}})
 
 
 if not unreal.EditorAssetLibrary.does_asset_exist(SOURCE):
@@ -59,6 +107,7 @@ if not unreal.EditorAssetLibrary.does_asset_exist(SOURCE):
     apply_changes(SOURCE, {'options': {'export_source': True}})
     assert read(OUTPUT)['Current'] == 200
     assert read(OUTPUT)['Maximum'] == 350
+    check_assignments()
     apply_changes(SOURCE, {'export_path': MOVED, 'options': {'export_source': True}})
     assert source.get_editor_property('exported_unit').get_path_name() == MOVED + '.DA_Unit'
     assert read(MOVED)['Current'] == 200

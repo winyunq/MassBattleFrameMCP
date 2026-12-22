@@ -4,10 +4,13 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Engine/DeveloperSettings.h"
+#include "Engine/EngineTypes.h"
 #include "MassBattleUnitSource.generated.h"
 
 class UMassBattleAgentConfigDataAsset;
+class UMassBattleATTDataAsset;
 class UStaticMeshComponent;
+class UChildActorComponent;
 class UArrowComponent;
 class UMaterialInterface;
 class UTexture2D;
@@ -38,6 +41,21 @@ class MASSBATTLEEDITORMCP_API AMassBattleUnitSource : public AActor
 	GENERATED_BODY()
 public:
 	AMassBattleUnitSource();
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Source Geometry")
+	TObjectPtr<UChildActorComponent> Model;
+
+	UPROPERTY(VisibleAnywhere, Category="Source Geometry")
+	FString SourceModelDigest;
+
+	// Keep serialized authoring references on source BPs created by VAT tools.
+	UPROPERTY()
+	TObjectPtr<UMassBattleATTDataAsset> VATData;
+	UPROPERTY()
+	FComponentReference VATDriver;
+	UPROPERTY()
+	bool bBakeRenderScale = false;
+
 	virtual bool IsEditorOnly() const override { return true; }
 	virtual void PostInitProperties() override;
 	virtual void BeginDestroy() override;
@@ -105,4 +123,6 @@ private:
 	TObjectPtr<UMassBattleAgentConfigDataAsset> LastUpdatedSource;
 	UPROPERTY()
 	bool bHasUpdated = false;
+	UPROPERTY()
+	TArray<FSoftObjectPath> LastModelAssets;
 };

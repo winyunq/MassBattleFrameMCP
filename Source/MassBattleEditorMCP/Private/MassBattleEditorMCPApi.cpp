@@ -3,6 +3,7 @@
 #include "MassBattleFuncLibEd.h"
 #include "MassBattleEditorStructs.h"
 #include "Fragments/Animation.h"
+#include "UObject/UnrealType.h"
 #include "Fragments/Render.h"
 #include "Fragments/LOD.h"
 #include "MassBattleATTDataAsset.h"
@@ -1204,7 +1205,7 @@ FString UMassBattleEditorMCPApi::MCP_CreateAnimsDataFromSequences(const FString&
 	FAnimsData Result = UMassBattleFuncLibEd::CreateAnimsDataFromSequences(DataAsset, FoundAnims);
 
 	/// 序列化 FAnimsData 为 JSON
-	/// 将每个 FAnimData 的 Anim0-Anim4 序列化为 Vector4 数组
+	/// Serialize every reflected slot, including unused slots at the end of each group.
 	auto SerializeAnimData = [](const FAnimData& Data) -> TSharedPtr<FJsonObject>
 	{
 		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
@@ -1219,11 +1220,13 @@ FString UMassBattleEditorMCPApi::MCP_CreateAnimsDataFromSequences(const FString&
 			return VObj;
 		};
 
-		Obj->SetObjectField(TEXT("Anim0"), Vec4ToJson(Data.Anim0));
-		Obj->SetObjectField(TEXT("Anim1"), Vec4ToJson(Data.Anim1));
-		Obj->SetObjectField(TEXT("Anim2"), Vec4ToJson(Data.Anim2));
-		Obj->SetObjectField(TEXT("Anim3"), Vec4ToJson(Data.Anim3));
-		Obj->SetObjectField(TEXT("Anim4"), Vec4ToJson(Data.Anim4));
+		for (int32 Index = 0; ; ++Index)
+		{
+			const FString Name = FString::Printf(TEXT("Anim%d"), Index);
+			const FStructProperty* Slot = FindFProperty<FStructProperty>(FAnimData::StaticStruct(), FName(*Name));
+			if (!Slot) break;
+			Obj->SetObjectField(Name, Vec4ToJson(*Slot->ContainerPtrToValuePtr<FVector4f>(&Data)));
+		}
 		return Obj;
 	};
 

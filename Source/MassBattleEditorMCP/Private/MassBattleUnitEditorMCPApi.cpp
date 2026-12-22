@@ -2,6 +2,8 @@
 #include "MassBattleUnitEditorMCPApi.h"
 
 #include "Animation/AnimSequence.h"
+#include "Fragments/Animation.h"
+#include "UObject/UnrealType.h"
 #include "Animation/Skeleton.h"
 #include "MassBattleATTBakeLibrary.h"
 #include "MassBattleATTDataAsset.h"
@@ -618,90 +620,71 @@ static bool BoolFieldByNamesOrDefault(const TSharedPtr<FJsonObject>& Object, con
 	return bDefaultValue;
 }
 
-static void AppendAnimPath(UAnimSequence* AnimSequence, TArray<TObjectPtr<UAnimSequence>>& OutArray)
+// Select exactly one animation mapping. An explicit empty mapping must never
+// fall back to a directory scan or an earlier model's VAT assignments.
+static bool ReadAnimationMapping(const TSharedPtr<FJsonObject>& Spec, const TSharedPtr<FJsonObject>& Discovery,
+	FFoundAnimSequences& Out, FString& Error)
 {
-	if (AnimSequence)
+	TSharedPtr<FJsonObject> Mapping;
+	for (const TCHAR* Name : { TEXT("animations"), TEXT("found_anims"), TEXT("found_animations"), TEXT("anim_sequences") })
 	{
-		OutArray.AddUnique(AnimSequence);
-	}
-}
-
-static void AppendAnimArrayField(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, TArray<TObjectPtr<UAnimSequence>>& OutArray)
-{
-	if (!Object.IsValid())
-	{
-		return;
-	}
-
-	FString SinglePath;
-	if (Object->TryGetStringField(FieldName, SinglePath) && !SinglePath.IsEmpty())
-	{
-		AppendAnimPath(Cast<UAnimSequence>(FSoftObjectPath(EnsureObjectPath(SinglePath)).TryLoad()), OutArray);
-		return;
-	}
-
-	const TArray<TSharedPtr<FJsonValue>>* Array = nullptr;
-	if (!Object->TryGetArrayField(FieldName, Array) || !Array)
-	{
-		return;
-	}
-
-	for (const TSharedPtr<FJsonValue>& Value : *Array)
-	{
-		FString Path;
-		if (Value.IsValid() && Value->TryGetString(Path) && !Path.IsEmpty())
+		if (!Spec->HasField(Name)) continue;
+		const auto Candidate = ReadObjectField(Spec, Name);
+		if (Mapping || !Candidate)
 		{
-			AppendAnimPath(Cast<UAnimSequence>(FSoftObjectPath(EnsureObjectPath(Path)).TryLoad()), OutArray);
+			Error = TEXT("Supply one animation mapping object.");
+			return false;
 		}
+		Mapping = Candidate;
 	}
-}
 
-static void AppendAnimCategoryFields(const TSharedPtr<FJsonObject>& Object, const TArray<FString>& FieldNames, TArray<TObjectPtr<UAnimSequence>>& OutArray)
-{
-	for (const FString& FieldName : FieldNames)
+	bool bExplicit = Mapping.IsValid();
+	if (!Mapping) Mapping = Spec;
+	auto ReadCategory = [&](const TArray<FString>& Names, TArray<TObjectPtr<UAnimSequence>>& Sequences)
 	{
-		AppendAnimArrayField(Object, FieldName, OutArray);
-	}
-}
-
-static void AppendFoundAnimsFromObject(const TSharedPtr<FJsonObject>& Object, FFoundAnimSequences& OutAnims)
-{
-	AppendAnimCategoryFields(Object, { TEXT("Idle"), TEXT("idle"), TEXT("idle_anims"), TEXT("idle_animations") }, OutAnims.Idle);
-	AppendAnimCategoryFields(Object, { TEXT("Move"), TEXT("move"), TEXT("move_anims"), TEXT("move_animations") }, OutAnims.Move);
-	AppendAnimCategoryFields(Object, { TEXT("Fall"), TEXT("fall"), TEXT("fall_anims"), TEXT("fall_animations") }, OutAnims.Fall);
-	AppendAnimCategoryFields(Object, { TEXT("Appear"), TEXT("appear"), TEXT("appear_anims"), TEXT("appear_animations"), TEXT("raise"), TEXT("raise_anims") }, OutAnims.Appear);
-	AppendAnimCategoryFields(Object, { TEXT("Attack"), TEXT("attack"), TEXT("attack_anims"), TEXT("attack_animations") }, OutAnims.Attack);
-	AppendAnimCategoryFields(Object, { TEXT("Hit"), TEXT("hit"), TEXT("hit_anims"), TEXT("hit_animations"), TEXT("hurt"), TEXT("hurt_anims") }, OutAnims.Hit);
-	AppendAnimCategoryFields(Object, { TEXT("Death"), TEXT("death"), TEXT("death_anims"), TEXT("death_animations"), TEXT("lower"), TEXT("lower_anims") }, OutAnims.Death);
-	AppendAnimCategoryFields(Object, { TEXT("Other"), TEXT("other"), TEXT("other_anims"), TEXT("other_animations") }, OutAnims.Other);
-}
-
-static FFoundAnimSequences BuildFoundAnimsForBake(const TSharedPtr<FJsonObject>& Discovery, const TSharedPtr<FJsonObject>& Spec)
-{
-	FFoundAnimSequences FoundAnims;
-
-	const TSharedPtr<FJsonObject>* AnimDiscovery = nullptr;
-	if (Discovery.IsValid() && Discovery->TryGetObjectField(TEXT("animations"), AnimDiscovery) && AnimDiscovery && AnimDiscovery->IsValid())
-	{
-		const TSharedPtr<FJsonObject>* AutoAnims = nullptr;
-		if ((*AnimDiscovery)->TryGetObjectField(TEXT("anims"), AutoAnims) && AutoAnims && AutoAnims->IsValid())
+		bool bSeen = false;
+		for (const FString& Name : Names)
 		{
-			AppendFoundAnimsFromObject(*AutoAnims, FoundAnims);
+			const auto Value = Mapping->TryGetField(Name);
+			if (!Value) continue;
+			bExplicit = true;
+			if (bSeen || (Value->Type != EJson::String && Value->Type != EJson::Array))
+			{
+				Error = FString::Printf(TEXT("Expected one path or array for %s"), *Name);
+				return false;
+			}
+			bSeen = true;
+			const auto Paths = Value->Type == EJson::Array ? Value->AsArray() : TArray<TSharedPtr<FJsonValue>>{ Value };
+			for (const auto& Item : Paths)
+			{
+				FString Path;
+				UAnimSequence* Sequence = Item && Item->TryGetString(Path) && !Path.IsEmpty()
+					? Cast<UAnimSequence>(FSoftObjectPath(EnsureObjectPath(Path)).TryLoad()) : nullptr;
+				if (!Sequence)
+				{
+					Error = FString::Printf(TEXT("Invalid animation path for %s: %s"), *Name, *Path);
+					return false;
+				}
+				Sequences.Add(Sequence);
+			}
 		}
-	}
-
-	AppendFoundAnimsFromObject(Spec, FoundAnims);
-
-	for (const FString& FieldName : { TEXT("animations"), TEXT("found_anims"), TEXT("found_animations"), TEXT("anim_sequences") })
+		return true;
+	};
+	auto ReadCategories = [&]()
 	{
-		const TSharedPtr<FJsonObject>* AnimOverride = nullptr;
-		if (Spec.IsValid() && Spec->TryGetObjectField(FieldName, AnimOverride) && AnimOverride && AnimOverride->IsValid())
-		{
-			AppendFoundAnimsFromObject(*AnimOverride, FoundAnims);
-		}
-	}
-
-	return FoundAnims;
+		return ReadCategory({ TEXT("Idle"), TEXT("idle"), TEXT("idle_anims"), TEXT("idle_animations") }, Out.Idle)
+			&& ReadCategory({ TEXT("Move"), TEXT("move"), TEXT("move_anims"), TEXT("move_animations") }, Out.Move)
+			&& ReadCategory({ TEXT("Fall"), TEXT("fall"), TEXT("fall_anims"), TEXT("fall_animations") }, Out.Fall)
+			&& ReadCategory({ TEXT("Appear"), TEXT("appear"), TEXT("appear_anims"), TEXT("appear_animations"), TEXT("raise"), TEXT("raise_anims") }, Out.Appear)
+			&& ReadCategory({ TEXT("Attack"), TEXT("attack"), TEXT("attack_anims"), TEXT("attack_animations") }, Out.Attack)
+			&& ReadCategory({ TEXT("Hit"), TEXT("hit"), TEXT("hit_anims"), TEXT("hit_animations"), TEXT("hurt"), TEXT("hurt_anims") }, Out.Hit)
+			&& ReadCategory({ TEXT("Death"), TEXT("death"), TEXT("death_anims"), TEXT("death_animations"), TEXT("lower"), TEXT("lower_anims") }, Out.Death)
+			&& ReadCategory({ TEXT("Other"), TEXT("other"), TEXT("other_anims"), TEXT("other_animations") }, Out.Other);
+	};
+	if (!ReadCategories()) return false;
+	if (bExplicit) return true;
+	Mapping = ReadObjectField(ReadObjectField(Discovery, TEXT("animations")), TEXT("anims"));
+	return !Mapping || ReadCategories();
 }
 
 static FString SerializeFoundAnimsLocal(const FFoundAnimSequences& Anims)
@@ -1137,7 +1120,14 @@ static TSharedPtr<FJsonObject> BakeVatWithMassBattleToolsFlow(
 		return Root;
 	}
 
-	const FFoundAnimSequences FoundAnims = BuildFoundAnimsForBake(Discovery, Spec);
+	FFoundAnimSequences FoundAnims;
+	FString MappingError;
+	if (!ReadAnimationMapping(Spec, Discovery, FoundAnims, MappingError))
+	{
+		Root->SetBoolField(TEXT("success"), false);
+		Root->SetStringField(TEXT("error"), MappingError);
+		return Root;
+	}
 	TArray<UAnimSequence*> BakeSequences;
 	AppendAllFoundAnimSequences(FoundAnims, BakeSequences);
 	if (BakeSequences.IsEmpty())
@@ -1319,7 +1309,9 @@ static TSharedPtr<FJsonObject> BakeVatWithMassBattleToolsFlow(
 	{
 		TSharedPtr<FJsonObject> Data = GetOrCreateObjectField(UnitPatch, TEXT("Data"));
 		TSharedPtr<FJsonObject> AnimShared = GetOrCreateObjectField(Data, TEXT("AnimShared"));
-		AnimShared->SetObjectField(TEXT("AnimData"), ConvertAnimsDataForMerge(*AnimsData));
+		const auto Baked = ConvertAnimsDataForMerge(*AnimsData);
+		MergeJsonObjects(Baked, ReadObjectField(AnimShared, TEXT("AnimData")));
+		AnimShared->SetObjectField(TEXT("AnimData"), Baked);
 	}
 
 	Root->SetStringField(TEXT("data_asset_path"), DataAsset->GetPathName());
@@ -4508,7 +4500,13 @@ FString UMassBattleUnitEditorMCPApi::MCP_EditorDiscoverCompatibleAnimations(cons
 bool UMassBattleUnitEditorMCPApi::BuildAnimationWritePatch(const TSharedPtr<FJsonObject>& Options, FString& OutPatchJson, FString& OutError)
 {
 	using namespace MassBattleUnitEditorMCP;
+	const bool bExplicitGroups = Options->HasField(TEXT("found_anims"));
 	FString FoundAnimsJson = JsonObjectFieldToString(Options, TEXT("found_anims"));
+	if (bExplicitGroups && FoundAnimsJson.IsEmpty())
+	{
+		OutError = TEXT("found_anims must be a mapping of category names to arrays.");
+		return false;
+	}
 	if (FoundAnimsJson.IsEmpty())
 	{
 		FString SkeletalMeshPath;
@@ -4530,43 +4528,109 @@ bool UMassBattleUnitEditorMCPApi::BuildAnimationWritePatch(const TSharedPtr<FJso
 		return false;
 	}
 
-	if (!JsonObjectFieldBool(Options, TEXT("allow_empty_anims"), false) && !FoundAnimsJsonHasEntries(FoundAnimsJson))
+	const auto Requested = ParseObject(FoundAnimsJson);
+	if (!Requested || (bExplicitGroups && Requested->Values.IsEmpty()))
+	{
+		OutError = TEXT("Supply an animation category. Use an empty array to clear a category.");
+		return false;
+	}
+	int32 RequestedCount = 0;
+	for (const auto& Pair : Requested->Values)
+	{
+		if (!Pair.Value || Pair.Value->Type != EJson::Array
+			|| !FindFProperty<FStructProperty>(FAnimsData::StaticStruct(), FName(*(Pair.Key + TEXT("AnimData")))))
+		{
+			OutError = FString::Printf(TEXT("Invalid animation category or list: %s"), *Pair.Key);
+			return false;
+		}
+		RequestedCount += Pair.Value->AsArray().Num();
+	}
+	if (!bExplicitGroups && !JsonObjectFieldBool(Options, TEXT("allow_empty_anims"), false) && !RequestedCount)
 	{
 		OutError = TEXT("No animation sequences were found. Supply compatible sequences or set allow_empty_anims=true to write empty animation slots.");
 		return false;
 	}
 
-	FString DataAssetPath;
-	if (!TryGetObjectPathSpec(Options, { TEXT("data_asset"), TEXT("anim_to_texture_data_asset"), TEXT("vat_data_asset") }, DataAssetPath))
+	TSharedPtr<FJsonObject> Converted;
+	if (RequestedCount == 0)
 	{
-		OutError = TEXT("Provide the AnimToTextureDataAsset in data_asset.");
-		return false;
+		// An explicit clear needs no DataAsset and never resolves old sequences.
+		Converted = MakeShared<FJsonObject>();
+		const FAnimData Empty;
+		for (const auto& Pair : Requested->Values)
+		{
+			const auto Group = MakeShared<FJsonObject>();
+			for (int32 Index = 0; ; ++Index)
+			{
+				const FString Name = FString::Printf(TEXT("Anim%d"), Index);
+				const FStructProperty* Slot = FindFProperty<FStructProperty>(FAnimData::StaticStruct(), FName(*Name));
+				if (!Slot) break;
+				const auto& Vector = *Slot->ContainerPtrToValuePtr<FVector4f>(&Empty);
+				const auto Value = MakeShared<FJsonObject>();
+				Value->SetNumberField(TEXT("X"), Vector.X);
+				Value->SetNumberField(TEXT("Y"), Vector.Y);
+				Value->SetNumberField(TEXT("Z"), Vector.Z);
+				Value->SetNumberField(TEXT("W"), Vector.W);
+				Group->SetObjectField(Name, Value);
+			}
+			Converted->SetObjectField(Pair.Key + TEXT("AnimData"), Group);
+		}
 	}
+	else
+	{
+		FString DataAssetPath;
+		if (!TryGetObjectPathSpec(Options, { TEXT("data_asset"), TEXT("anim_to_texture_data_asset"), TEXT("vat_data_asset") }, DataAssetPath))
+		{
+			OutError = TEXT("Provide the AnimToTextureDataAsset in data_asset.");
+			return false;
+		}
 
-	const TSharedPtr<FJsonObject> AnimationData = ParseObject(UMassBattleEditorMCPApi::MCP_CreateAnimsDataFromSequences(DataAssetPath, FoundAnimsJson));
-	if (!JsonObjectFieldBool(AnimationData, TEXT("success"), false))
-	{
-		OutError = StringFieldOrDefault(AnimationData, TEXT("error"), TEXT("Creating animation data from sequences failed."));
-		return false;
-	}
-	if (!JsonObjectFieldBool(AnimationData, TEXT("has_resolved_animation_data"), true)
-		&& !JsonObjectFieldBool(Options, TEXT("allow_unresolved_animation_data"), false))
-	{
-		OutError = TEXT("The selected animations are absent from the AnimToTextureDataAsset. Refresh the VAT data before writing AnimShared.");
-		return false;
-	}
+		const TSharedPtr<FJsonObject> AnimationData = ParseObject(UMassBattleEditorMCPApi::MCP_CreateAnimsDataFromSequences(DataAssetPath, FoundAnimsJson));
+		if (!JsonObjectFieldBool(AnimationData, TEXT("success"), false))
+		{
+			OutError = StringFieldOrDefault(AnimationData, TEXT("error"), TEXT("Creating animation data from sequences failed."));
+			return false;
+		}
+		if (AnimationData->GetIntegerField(TEXT("found_animation_count")) != RequestedCount
+			|| (AnimationData->GetIntegerField(TEXT("unresolved_animation_count")) > 0
+				&& !JsonObjectFieldBool(Options, TEXT("allow_unresolved_animation_data"), false)))
+		{
+			OutError = TEXT("The selected animations are absent from the AnimToTextureDataAsset. Refresh the VAT data before writing AnimShared.");
+			return false;
+		}
 
-	const TSharedPtr<FJsonObject> AnimsData = ReadObjectField(AnimationData, TEXT("anims_data"));
-	if (!AnimsData.IsValid())
-	{
-		OutError = TEXT("CreateAnimsDataFromSequences did not return anims_data.");
-		return false;
+		const TSharedPtr<FJsonObject> AnimsData = ReadObjectField(AnimationData, TEXT("anims_data"));
+		if (!AnimsData.IsValid())
+		{
+			OutError = TEXT("CreateAnimsDataFromSequences did not return anims_data.");
+			return false;
+		}
+		Converted = ConvertAnimsDataForMerge(AnimsData);
 	}
 
 	TSharedPtr<FJsonObject> UnitPatch = MakeShared<FJsonObject>();
 	TSharedPtr<FJsonObject> Data = GetOrCreateObjectField(UnitPatch, TEXT("Data"));
 	TSharedPtr<FJsonObject> AnimShared = GetOrCreateObjectField(Data, TEXT("AnimShared"));
-	AnimShared->SetObjectField(TEXT("AnimData"), ConvertAnimsDataForMerge(AnimsData));
+	if (bExplicitGroups)
+	{
+		const auto Selected = MakeShared<FJsonObject>();
+		for (const auto& Pair : Requested->Values)
+		{
+			const FString Key = Pair.Key + TEXT("AnimData");
+			const auto Group = ReadObjectField(Converted, Key);
+			if (!Group || Pair.Value->AsArray().Num() > Group->Values.Num())
+			{
+				OutError = FString::Printf(TEXT("Invalid or oversized animation category: %s"), *Pair.Key);
+				return false;
+			}
+			Selected->SetObjectField(Key, Group);
+		}
+		AnimShared->SetObjectField(TEXT("AnimData"), Selected);
+	}
+	else
+	{
+		AnimShared->SetObjectField(TEXT("AnimData"), Converted);
+	}
 	if (!MergeExplicitUnitPatch(Options, UnitPatch, OutError))
 	{
 		return false;
@@ -4828,7 +4892,7 @@ FString UMassBattleUnitEditorMCPApi::MCP_EditorPlanCreateVatUnit(const FString& 
 		}
 
 		const TSharedPtr<FJsonObject>* ExplicitAnimations = nullptr;
-		if (Spec->TryGetObjectField(TEXT("animations"), ExplicitAnimations) && ExplicitAnimations && ExplicitAnimations->IsValid() && MassBattleUnitEditorMCP::CountJsonObjectArrayItems(*ExplicitAnimations) > 0)
+		if (Spec->TryGetObjectField(TEXT("animations"), ExplicitAnimations) && ExplicitAnimations && ExplicitAnimations->IsValid())
 		{
 			TSharedPtr<FJsonObject> AnimJson = MassBattleUnitEditorMCP::MakeSuccess();
 			AnimJson->SetObjectField(TEXT("anims"), *ExplicitAnimations);
@@ -4898,48 +4962,8 @@ FString UMassBattleUnitEditorMCPApi::MCP_EditorPlanCreateVatUnit(const FString& 
 		}
 	}
 
-	FString DataAssetPath;
-	MassBattleUnitEditorMCP::TryGetObjectPathSpec(Spec, { TEXT("data_asset"), TEXT("anim_to_texture_data_asset"), TEXT("vat_data_asset") }, DataAssetPath);
-	if (DataAssetPath.IsEmpty())
-	{
-		DataAssetPath = MassBattleUnitEditorMCP::MakeObjectPath(GeneratedPackagePath, VatDataName);
-	}
-
-	bool bAllowEmptyAnims = false;
-	Spec->TryGetBoolField(TEXT("allow_empty_anims"), bAllowEmptyAnims);
-
-	const TSharedPtr<FJsonObject>* AnimDiscovery = nullptr;
-	if (Discovery->TryGetObjectField(TEXT("animations"), AnimDiscovery) && AnimDiscovery && AnimDiscovery->IsValid())
-	{
-		const FString FoundAnimsJson = MassBattleUnitEditorMCP::JsonObjectFieldToString(*AnimDiscovery, TEXT("anims"));
-		if (!FoundAnimsJson.IsEmpty() && !DataAssetPath.IsEmpty() && (bAllowEmptyAnims || MassBattleUnitEditorMCP::FoundAnimsJsonHasEntries(FoundAnimsJson)))
-		{
-			const FString AnimsDataResult = UMassBattleEditorMCPApi::MCP_CreateAnimsDataFromSequences(DataAssetPath, FoundAnimsJson);
-			TSharedPtr<FJsonObject> AnimsDataJson = MassBattleUnitEditorMCP::ParseObject(AnimsDataResult);
-			if (AnimsDataJson.IsValid() && AnimsDataJson->GetBoolField(TEXT("success")))
-			{
-				Discovery->SetObjectField(TEXT("anims_data"), AnimsDataJson);
-				const TSharedPtr<FJsonObject>* AnimsData = nullptr;
-				if (AnimsDataJson->TryGetObjectField(TEXT("anims_data"), AnimsData) && AnimsData && AnimsData->IsValid())
-				{
-					TSharedPtr<FJsonObject> AnimShared = MassBattleUnitEditorMCP::GetOrCreateObjectField(GeneratedData, TEXT("AnimShared"));
-					AnimShared->SetObjectField(TEXT("AnimData"), MassBattleUnitEditorMCP::ConvertAnimsDataForMerge(*AnimsData));
-				}
-				MassBattleUnitEditorMCP::AddStep(Steps, TEXT("create_anim_data"), TEXT("MCP_CreateAnimsDataFromSequences"), TEXT("done"), TEXT("Animation candidates were converted to FAnimShared.AnimData."));
-			}
-			else
-			{
-				Discovery->SetStringField(TEXT("anims_data_warning"), AnimsDataResult);
-				MassBattleUnitEditorMCP::AddStep(Steps, TEXT("create_anim_data"), TEXT("MCP_CreateAnimsDataFromSequences"), TEXT("blocked"), TEXT("VAT data asset is missing or does not load yet; run after VAT bake data exists."));
-			}
-		}
-		else if (!FoundAnimsJson.IsEmpty())
-		{
-			Discovery->SetStringField(TEXT("anims_data_warning"), TEXT("No animation sequences were found. Empty animation sets are skipped by default; pass allow_empty_anims=true to force."));
-			MassBattleUnitEditorMCP::AddStep(Steps, TEXT("create_anim_data"), TEXT("MCP_CreateAnimsDataFromSequences"), TEXT("skipped"), TEXT("No animation sequences were found, so AnimShared.AnimData was not generated."));
-		}
-	}
-
+	// Do not resolve slots against a previous bake during planning. Only the
+	// successful bake (or an explicit unit_patch) can supply new assignments.
 	TSharedPtr<FJsonObject> Visualize = MassBattleUnitEditorMCP::GetOrCreateObjectField(GeneratedData, TEXT("Visualize"));
 	Visualize->SetStringField(TEXT("RendererClass"), PlannedRendererClassPath);
 
@@ -4950,22 +4974,9 @@ FString UMassBattleUnitEditorMCPApi::MCP_EditorPlanCreateVatUnit(const FString& 
 		return MassBattleUnitEditorMCP::MakeErrorJson(UnitPatchError);
 	}
 
-	bool bReplaceArrays = false;
-	if (Spec->TryGetBoolField(TEXT("replace_arrays"), bReplaceArrays) || Spec->TryGetBoolField(TEXT("replace_array_values"), bReplaceArrays))
-	{
-		TSharedPtr<FJsonObject> Options = MassBattleUnitEditorMCP::ReadObjectField(UnitPatch, TEXT("options"));
-		if (!Options.IsValid())
-		{
-			Options = MassBattleUnitEditorMCP::ReadObjectField(UnitPatch, TEXT("merge_options"));
-			if (!Options.IsValid())
-			{
-				Options = MakeShared<FJsonObject>();
-			}
-			UnitPatch->RemoveField(TEXT("merge_options"));
-			UnitPatch->SetObjectField(TEXT("options"), Options);
-		}
-		Options->SetBoolField(TEXT("replace_arrays"), bReplaceArrays);
-	}
+	const TCHAR* OptionsKey = UnitPatch->HasField(TEXT("merge_options")) && !UnitPatch->HasField(TEXT("options"))
+		? TEXT("merge_options") : TEXT("options");
+	MassBattleUnitEditorMCP::GetOrCreateObjectField(UnitPatch, OptionsKey)->SetBoolField(TEXT("replace_model"), true);
 
 	if (bCreatingUnit)
 	{
@@ -5344,12 +5355,6 @@ FString UMassBattleUnitEditorMCPApi::MCP_EditorValidateCreateVatUnit(const FStri
 				MassBattleUnitEditorMCP::AddExecutionPreview(ExecutionPreview, TEXT("clone_unit"), TEXT("would_create"), PlannedUnitPath);
 			}
 		}
-	}
-
-	FString AnimsDataWarning;
-	if (Discovery.IsValid() && Discovery->TryGetStringField(TEXT("anims_data_warning"), AnimsDataWarning) && !AnimsDataWarning.IsEmpty())
-	{
-		MassBattleUnitEditorMCP::AddIssue(Issues, TEXT("warning"), TEXT("anim_data_not_generated"), AnimsDataWarning);
 	}
 
 	TSharedPtr<FJsonObject> Root = MassBattleUnitEditorMCP::MakeSuccess();
