@@ -37,10 +37,10 @@ def read_group(path, key):
 
 def check_assignments():
     export = {'export_source': True}
-    # BP and Mass disagree. Reasserting the BP value must repair only Current.
+    # Stateless export: exporting BP makes Mass match BP identically.
     apply_changes(SOURCE, {'Health': {'Maximum': 380}})
     apply_changes(SOURCE, {'Health': {'Current': 100}, 'options': export})
-    assert read(OUTPUT)['Current'] == 100 and read(OUTPUT)['Maximum'] == 350
+    assert read(OUTPUT)['Current'] == 100 and read(OUTPUT)['Maximum'] == 380
     apply_changes(SOURCE, {'Health': {'Current': 0}, 'options': export})
     for path in (SOURCE, OUTPUT):
         assert read(path)['Current'] == 0
@@ -90,8 +90,8 @@ if not unreal.EditorAssetLibrary.does_asset_exist(SOURCE):
     apply_changes(OUTPUT, {'Health': {'Current': 200}})
     assert read(OUTPUT)['Maximum'] == 300
     assert read(SOURCE)['Current'] == 100
-    assert not update(source)['applied_diff']
-    assert read(OUTPUT)['Current'] == 200
+    update(source)
+    assert read(OUTPUT)['Current'] == 100
     source_export_path = source.get_editor_property('export_path')
     apply_changes(SOURCE, {'Health': {'Maximum': 350}})
     source_health = read(SOURCE)
@@ -105,12 +105,12 @@ if not unreal.EditorAssetLibrary.does_asset_exist(SOURCE):
     assert invalid.get('success') is False and 'Health.UnknownField' in json.dumps(invalid), invalid
     assert read(SOURCE) == source_health
     apply_changes(SOURCE, {'options': {'export_source': True}})
-    assert read(OUTPUT)['Current'] == 200
+    assert read(OUTPUT)['Current'] == 100
     assert read(OUTPUT)['Maximum'] == 350
     check_assignments()
     apply_changes(SOURCE, {'export_path': MOVED, 'options': {'export_source': True}})
     assert source.get_editor_property('exported_unit').get_path_name() == MOVED + '.DA_Unit'
-    assert read(MOVED)['Current'] == 200
+    assert read(MOVED)['Current'] == 100
     apply_changes(SOURCE, {'export_path': '', 'options': {'export_source': True}})
     assert source.get_editor_property('exported_unit').get_path_name() == MOVED + '.DA_Unit'
     listing = result(API.mcp_unit_list(json.dumps({'roots': [ROOT], 'load_fields': False})))
@@ -118,11 +118,11 @@ if not unreal.EditorAssetLibrary.does_asset_exist(SOURCE):
     assert SOURCE + '.BP_Source' in paths and MOVED + '.DA_Unit' in paths, paths
     unreal.log('SOURCE_ACTOR_PHASE1_OK: create, delta write, rejected fields, export, move, list')
 else:
-    # Run again in a fresh editor/commandlet to check persisted source baselines.
+    # Run again in a fresh editor/commandlet to verify stateless export parity.
     bp = unreal.load_asset(SOURCE)
     source = unreal.get_default_object(bp.generated_class())
-    assert not update(source)['applied_diff']
-    assert read(MOVED)['Current'] == 200
+    update(source)
+    assert read(MOVED)['Current'] == 100
     dependencies = unreal.AssetRegistryHelpers.get_asset_registry().get_dependencies(
         MOVED, unreal.AssetRegistryDependencyOptions(include_hard_package_references=True))
     assert SOURCE not in [str(path) for path in dependencies], dependencies

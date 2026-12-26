@@ -45,9 +45,6 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Source Geometry")
 	TObjectPtr<UChildActorComponent> Model;
 
-	UPROPERTY(VisibleAnywhere, Category="Source Geometry")
-	FString SourceModelDigest;
-
 	// Keep serialized authoring references on source BPs created by VAT tools.
 	UPROPERTY()
 	TObjectPtr<UMassBattleATTDataAsset> VATData;
@@ -119,10 +116,4 @@ private:
 	void ApplyPreviewMaterial();
 	void RefreshSourcePreview();
 	friend class UMassBattleUnitMCPApi;
-	UPROPERTY(Instanced)
-	TObjectPtr<UMassBattleAgentConfigDataAsset> LastUpdatedSource;
-	UPROPERTY()
-	bool bHasUpdated = false;
-	UPROPERTY()
-	TArray<FSoftObjectPath> LastModelAssets;
 };

@@ -101,7 +101,6 @@ AMassBattleUnitSource::AMassBattleUnitSource()
 	Muzzle->ComponentTags.Add(TEXT("MBST_Muzzle"));
 	Muzzle->ArrowColor = FColor::Red;
 	UnitData = CreateDefaultSubobject<UMassBattleAgentConfigDataAsset>(TEXT("UnitData"));
-	LastUpdatedSource = CreateDefaultSubobject<UMassBattleAgentConfigDataAsset>(TEXT("LastUpdatedSource"));
 }
 
 void AMassBattleUnitSource::OnConstruction(const FTransform& Transform)

@@ -22,9 +22,8 @@ class MASSBATTLEEDITORMCP_API UMassBattleUnitMCPApi : public UBlueprintFunctionL
 	GENERATED_BODY()
 
 public:
-	/** Shared implementation for the source Actor's Update action; no new MCP command. */
-	static FString UpdateSource(class AMassBattleUnitSource* Source, bool bSaveAssets, bool* OutExportChanged = nullptr,
-		const TArray<TSharedPtr<FJsonObject>>* RequestedPatches = nullptr);
+	/** Stateless full export: output Mass Unit is always identical to Source->UnitData. */
+	static FString UpdateSource(class AMassBattleUnitSource* Source, bool bSaveAssets, bool* OutExportChanged = nullptr);
 	static FString DestroySourceUnit(class AMassBattleUnitSource* Source);
 	/// @brief 解析单位资产或源码 Actor 的实际单位配置。
 	static UMassBattleAgentConfigDataAsset* ResolveUnit(const FString& UnitPath, FString& OutError);
