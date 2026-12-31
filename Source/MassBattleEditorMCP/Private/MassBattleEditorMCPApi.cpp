@@ -12,9 +12,9 @@
 #include "Fragments/Animation.h"
 #include "Fragments/LOD.h"
 #include "Kismet2/KismetEditorUtilities.h"
-#include "MassBattleATTDataAsset.h"
+#include "DataAssets/MassBattleATTDataAsset.h"
 #include "MassBattleEditorStructs.h"
-#include "MassBattleFuncLibEd.h"
+#include "FuncLibs/MassBattleFuncLibEd.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
@@ -199,10 +199,8 @@ FString UMassBattleEditorMCPApi::MCP_ConvertSkeletalMeshToStaticMeshWithLODs(con
 
 FString UMassBattleEditorMCPApi::MCP_CreateMaterialInstanceForStaticMeshWithLODs(const FString& StaticMeshPath, const FString& PackagePath, const FString& AssetName, const FString& ParentMaterialPath, const FString& OriginalTexturesJson)
 {
-	TArray<FOriginalTextures> Textures;
-	if (!OriginalTexturesJson.IsEmpty()) ParseOriginalTexturesFromJson(OriginalTexturesJson, Textures);
 	UMassBattleFuncLibEd::CreateMaterialInstanceForStaticMeshWithLODs(
-		LoadObject<UStaticMesh>(nullptr, *StaticMeshPath), PackagePath, AssetName, LoadObject<UMaterialInterface>(nullptr, *ParentMaterialPath), Textures);
+		LoadObject<UStaticMesh>(nullptr, *StaticMeshPath), PackagePath, AssetName);
 	return MassBattleEditorMCPHelper::ToJson(MassBattleEditorMCPHelper::MakeOk());
 }
 
@@ -232,9 +230,9 @@ FString UMassBattleEditorMCPApi::MCP_FindAndFillLODSettings(const FString& Skele
 	{
 		auto O = MakeShared<FJsonObject>();
 		O->SetNumberField(TEXT("ScreenSize"), L.ScreenSize);
+		O->SetNumberField(TEXT("ReleaseScale"), L.ReleaseScale);
 		O->SetNumberField(TEXT("LODIndex"), L.LODIndex);
-		O->SetNumberField(TEXT("AnimBlendLevel"), L.AnimBlendLevel);
-		O->SetNumberField(TEXT("Mode"), static_cast<int32>(L.Mode));
+		O->SetNumberField(TEXT("RenderMode"), static_cast<int32>(L.RenderMode));
 		Arr.Add(MakeShared<FJsonValueObject>(O));
 	}
 	auto Root = MassBattleEditorMCPHelper::MakeOk();
@@ -308,9 +306,11 @@ FString UMassBattleEditorMCPApi::MCP_ConvertLODSettingsToLODsData(const FString&
 		const auto O = V->AsObject();
 		FLODDataEd S;
 		S.ScreenSize = O->GetNumberField(TEXT("ScreenSize"));
+		double ReleaseScale = 1.0;
+		if (O->TryGetNumberField(TEXT("ReleaseScale"), ReleaseScale)) S.ReleaseScale = static_cast<float>(ReleaseScale);
 		S.LODIndex = O->GetIntegerField(TEXT("LODIndex"));
-		S.AnimBlendLevel = O->GetIntegerField(TEXT("AnimBlendLevel"));
-		S.Mode = static_cast<EVATBakeMode>(O->GetIntegerField(TEXT("Mode")));
+		int32 RenderMode = static_cast<int32>(EVATRenderMode::BoneCS);
+		if (O->TryGetNumberField(TEXT("RenderMode"), RenderMode)) S.RenderMode = static_cast<EVATRenderMode>(RenderMode);
 		Settings.Add(S);
 	}
 	const FLODsData Result = UMassBattleFuncLibEd::ConvertLODSettingsToLODsData(Settings);

@@ -160,8 +160,7 @@ namespace
 			{
 				switch (AttackState->State)
 				{
-					case EAttackState::Aim_FirstExec:
-					case EAttackState::Aim:
+					case EAttackState::Aligning:
 						++Aim;
 						break;
 					case EAttackState::PreCast_FirstExec:

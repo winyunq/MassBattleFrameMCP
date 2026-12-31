@@ -594,7 +594,7 @@ async def editor_apply_create_vat_unit(
 async def unit_update_source(source_path: str, save_assets: bool = True) -> Dict[str, Any]:
     """Run the source blueprint's Export / Update action."""
     return await get_connection().send_command(
-        "MCP_UnitUpdateSource", {"SourcePath": source_path, "bSaveAssets": save_assets}
+        "MCP_UnitUpdateSource", {"SourcePath": source_path, "bSaveAssets": save_assets, "bPreserveStyle": True}
     )
 
 

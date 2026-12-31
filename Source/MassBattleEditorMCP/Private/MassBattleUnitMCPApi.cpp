@@ -41,11 +41,11 @@
 #include "JsonObjectConverter.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
-#include "MassBattleUnitSourceActor.h"
-#include "MassBattleATTBakeLibrary.h"
-#include "MassBattleATTDataAsset.h"
+#include "ActorToUnit/MassBattleUnitSourceActor.h"
+#include "ATT/MassBattleATTBakeLibrary.h"
+#include "DataAssets/MassBattleATTDataAsset.h"
 #include "MassBattleEnums.h"
-#include "MassBattleFuncLibEd.h"
+#include "FuncLibs/MassBattleFuncLibEd.h"
 #include "MassBattleMCPBridge.h"
 #include "MassBattleUnitSource.h"
 #include "MaterialEditingLibrary.h"
@@ -57,7 +57,11 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
-#include "MassBattleWardrobeSlotBridge.h"
+#include "UnitAssembly/MassBattleAssemblySlotBridge.h"
+#include "AgentCreator/MassBattleAgentCreatorCore.h"
+#include "Fragments/Animation.h"
+#include "MassBattleUnitNiagara.h"
+#include "MassBattleSceneBake.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraMeshRendererProperties.h"
@@ -68,7 +72,8 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "PropertyPathHelpers.h"
 #include "Rendering/MassBattleAgentRenderer.h"
-#include "Rendering/MassBattleSceneModel.h"
+#include "Rendering/MassBattleFxRenderer.h"
+#include "Sound/SoundBase.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -328,14 +333,13 @@ static FString EscapeCsv(const FString& Value)
 }
 
 
-static FVector ModelSize(const UMassBattleAgentConfigDataAsset& Unit, FVector* MeshSize = nullptr)
+static FVector3f ModelSize(const UMassBattleAgentConfigDataAsset& Unit, FVector3f& MeshSize)
 {
 	const auto* Renderer = Unit.Visualize.RendererClass.LoadSynchronous()->GetDefaultObject<AMassBattleAgentRenderer>();
 	UStaticMesh* Mesh = Renderer->AgentMesh.Get();
 	FStaticMeshCompilingManager::Get().FinishCompilation({ Mesh });
-	const FVector Size = FVector(Mesh->GetRenderData()->Bounds.BoxExtent) * 2.0 * Renderer->Offset.GetScale3D().GetAbs();
-	if (MeshSize) *MeshSize = Size;
-	return Size * FVector(Unit.Visualize.Transform.GetScale3D()).GetAbs() * Unit.Scaling.Scale;
+	MeshSize = FVector3f(Mesh->GetRenderData()->Bounds.BoxExtent) * 2.0f * Renderer->Offset.GetScale3D().GetAbs();
+	return MeshSize * Unit.Visualize.Transform.GetScale3D().GetAbs() * Unit.Scaling.Scale;
 }
 
 static TMap<FString, FTransform> ReleasePose(GLTF::FAsset& Scene, const FString& PoseClipName, TMap<int32, FTransform>& Worlds)
@@ -443,7 +447,13 @@ static FString AnimationTrackUid(UAnimSequence* Sequence, FString* OutLabel = nu
 	const auto* Import = Cast<UInterchangeAssetImportData>(Sequence->AssetImportData);
 	const auto* Factory = Import ? Import->GetStoredNode(Import->NodeUniqueID) : nullptr;
 	if (!Factory) return FString();
-	if (OutLabel) *OutLabel = Factory->GetDisplayLabel();
+	if (OutLabel)
+	{
+		// Interchange prepends the source file stem to the glTF clip label.
+		// AnimationBuckets describes the clip, independent of the model name.
+		*OutLabel = Factory->GetDisplayLabel();
+		OutLabel->RemoveFromStart(FPaths::GetBaseFilename(Import->GetFirstFilename()));
+	}
 	TArray<FString> Uids;
 	Factory->GetTargetNodeUids(Uids);
 	for (const FString& Uid : Uids)
@@ -498,6 +508,11 @@ static FFoundAnimSequences Sync(UMassBattleATTDataAsset* Data, TArray<FMassBattl
 	}
 
 	FFoundAnimSequences Found;
+	TArray<TObjectPtr<UAnimSequence>>* const Buckets[AnimationHelpers::NumLegacyBuckets] =
+	{
+		&Found.Idle, &Found.Move, &Found.Fall, &Found.Appear,
+		&Found.Attack, &Found.Hit, &Found.Death, &Found.Other
+	};
 	Data->AnimSequences.Reset();
 	Clips.KeySort([](int32 A, int32 B) { return A < B; });
 	for (auto& Pair : Clips)
@@ -526,18 +541,19 @@ static FFoundAnimSequences Sync(UMassBattleATTDataAsset* Data, TArray<FMassBattl
 			}
 			return false;
 		};
-		auto* Bucket = &Found.Other;
-		if (MatchesBucket(TEXT("idle"), true)) Bucket = &Found.Idle;
-		else if (MatchesBucket(TEXT("move"), true)) Bucket = &Found.Move;
-		else if (MatchesBucket(TEXT("attack"), true)) Bucket = &Found.Attack;
-		else if (MatchesBucket(TEXT("death"), false)) Bucket = &Found.Death;
-		else if (MatchesBucket(TEXT("hit"), false)) Bucket = &Found.Hit;
-		else if (MatchesBucket(TEXT("fall"), false)) Bucket = &Found.Fall;
-		else if (MatchesBucket(TEXT("appear"), false)) Bucket = &Found.Appear;
-		Bucket->Add(Sequence);
 		auto& Entry = Data->AnimSequences.AddDefaulted_GetRef();
 		Entry.bEnabled = true;
 		Entry.AnimSequence = Sequence;
+		if (MatchesBucket(TEXT("idle"), true)) Entry.Bucket = EMassBattleAnimBucket::Idle;
+		else if (MatchesBucket(TEXT("move"), true)) Entry.Bucket = EMassBattleAnimBucket::Move;
+		else if (MatchesBucket(TEXT("attack"), true)) Entry.Bucket = EMassBattleAnimBucket::Attack;
+		else if (MatchesBucket(TEXT("death"), false)) Entry.Bucket = EMassBattleAnimBucket::Death;
+		else if (MatchesBucket(TEXT("hit"), false)) Entry.Bucket = EMassBattleAnimBucket::Hit;
+		else if (MatchesBucket(TEXT("fall"), false)) Entry.Bucket = EMassBattleAnimBucket::Fall;
+		else if (MatchesBucket(TEXT("appear"), false)) Entry.Bucket = EMassBattleAnimBucket::Appear;
+		else Entry.Bucket = EMassBattleAnimBucket::Other;
+		Entry.Phase = AnimationHelpers::PhaseOfBucket(Entry.Bucket);
+		Buckets[static_cast<int32>(Entry.Bucket)]->Add(Sequence);
 	}
 	return Found;
 }
@@ -622,48 +638,37 @@ static void StoreAnimationBuckets(AMassBattleUnitSource* Source, const FJsonObje
 	}
 }
 
-static UNiagaraSystem* BuildUnitNiagaraSystem(const FString& Folder, const FString& AssetName, UStaticMesh* Mesh, UNiagaraSystem* NSTemplate, TArray<UObject*>& Assets)
+UNiagaraSystem* BuildUnitNiagaraSystem(const FString& Folder, const FString& AssetName, UStaticMesh* Mesh, UNiagaraSystem* NSTemplate, TArray<UObject*>& Assets)
 {
+	const auto LogFn = [](const FString& Msg) { UE_LOG(LogMassBattleUnitMCPApi, Log, TEXT("%s"), *Msg); };
+	const auto RendererBake = IMassBattleAgentRendererBake::Open(LogFn);
 	UPackage* Pkg = CreatePackage(*(Folder / AssetName));
 	Pkg->FullyLoad();
-	if (UObject* Existing = FindObject<UObject>(Pkg, *AssetName))
+	if (UNiagaraSystem* Existing = FindObject<UNiagaraSystem>(Pkg, *AssetName))
 	{
+		RendererBake->Capture(*Existing);
 		Existing->ClearFlags(RF_Public | RF_Standalone);
 		Existing->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
 	}
 	auto* NewNS = DuplicateObject<UNiagaraSystem>(NSTemplate, Pkg, FName(*AssetName));
 	NewNS->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
 	FAssetRegistryModule::AssetCreated(NewNS);
-	const auto LogFn = [](const FString& Msg) { UE_LOG(LogMassBattleUnitMCPApi, Log, TEXT("%s"), *Msg); };
 
-	MassBattleWardrobeSlotBridge::EnsureSlotRenderers(NewNS, 1, LogFn);
+	RendererBake->Prepare(*NewNS, LogFn);
+	MassBattleAssemblySlotBridge::EnsureSlotRenderers(NewNS, 1, LogFn);
 
-	TArray<TPair<UNiagaraEmitter*, FVersionedNiagaraEmitterData*>> SlotEmitters, LegacyEmitters;
-	TArray<UNiagaraMeshRendererProperties*> SlotRenderers, LegacyMeshRenderers;
-	for (const FNiagaraEmitterHandle& Handle : NewNS->GetEmitterHandles())
+	// Single-part exports own slot zero of the VAT emitter. The template owns its other emitters.
+	const auto* VatEmitter = NewNS->GetEmitterHandles().FindByPredicate([](const FNiagaraEmitterHandle& Handle)
 	{
-		FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData();
-		for (UNiagaraRendererProperties* Renderer : Data->GetRenderers())
-		{
-			auto* MeshRenderer = Cast<UNiagaraMeshRendererProperties>(Renderer);
-			if (!MeshRenderer) continue;
-			const FString BindName = MeshRenderer->MeshIndexBinding.GetParamMapBindableVariable().GetName().ToString();
-			if (BindName.StartsWith(TEXT("Particles.MeshIdx_")))
-			{
-				SlotRenderers.Add(MeshRenderer);
-				SlotEmitters.Add(TPair<UNiagaraEmitter*, FVersionedNiagaraEmitterData*>(Handle.GetInstance().Emitter, Data));
-			}
-			else
-			{
-				LegacyMeshRenderers.Add(MeshRenderer);
-				LegacyEmitters.Add(TPair<UNiagaraEmitter*, FVersionedNiagaraEmitterData*>(Handle.GetInstance().Emitter, Data));
-			}
-		}
-	}
-
-	UNiagaraMeshRendererProperties* SlotRenderer = SlotRenderers[0];
-	SlotRenderers.RemoveAt(0);
-	SlotEmitters.RemoveAt(0);
+		return Handle.GetName() == TEXT("AgentRenderer_VAT");
+	});
+	const auto& Renderers = VatEmitter->GetEmitterData()->GetRenderers();
+	const auto* Slot = Renderers.FindByPredicate([](UNiagaraRendererProperties* Renderer)
+	{
+		const auto* MeshRenderer = Cast<UNiagaraMeshRendererProperties>(Renderer);
+		return MeshRenderer && MeshRenderer->MeshIndexBinding.GetParamMapBindableVariable().GetName() == TEXT("Particles.MeshIdx_0");
+	});
+	auto* SlotRenderer = static_cast<UNiagaraMeshRendererProperties*>(*Slot);
 	SlotRenderer->Modify();
 	SlotRenderer->Meshes.Reset();
 	FNiagaraMeshRendererMeshProperties& Entry = SlotRenderer->Meshes.AddDefaulted_GetRef();
@@ -683,14 +688,13 @@ static UNiagaraSystem* BuildUnitNiagaraSystem(const FString& Folder, const FStri
 		MatOverride.UserParamBinding.Parameter = FNiagaraVariable(FNiagaraTypeDefinition(UMaterialInterface::StaticClass()), ParamName);
 		BoneParamNames.Add(ParamName);
 	}
-	MassBattleWardrobeSlotBridge::EnsureMaterialParamsGrouped(NewNS, BoneParamNames, TEXT("BoneMaterial"), LogFn);
+	MassBattleAssemblySlotBridge::EnsureMaterialParamsGrouped(NewNS, BoneParamNames, TEXT("BoneMaterial"), LogFn);
 
-	for (int32 I = 0; I < SlotRenderers.Num(); ++I)
-		SlotEmitters[I].Key->RemoveRenderer(SlotRenderers[I], SlotEmitters[I].Value->Version.VersionGuid);
-	for (int32 I = 0; I < LegacyMeshRenderers.Num(); ++I)
-		LegacyEmitters[I].Key->RemoveRenderer(LegacyMeshRenderers[I], LegacyEmitters[I].Value->Version.VersionGuid);
-
-	MassBattleWardrobeSlotBridge::Install(NewNS, 1, LogFn);
+	MassBattleAssemblySlotBridge::Install(NewNS, 1, LogFn);
+	RendererBake->Restore(*NewNS, LogFn);
+	// Install compiles the bridge before the authored renderer settings are restored.
+	NewNS->RequestCompile(true);
+	NewNS->WaitForCompilationComplete(/*bIncludingGPUShaders=*/false, /*bShowProgress=*/false);
 	NewNS->MarkPackageDirty();
 	Assets.AddUnique(NewNS);
 	return NewNS;
@@ -711,9 +715,9 @@ static void ApplyUnitHealthBarPolicy(UNiagaraSystem* System, const UMassBattleAg
 	const int32 Cells = FMath::CeilToInt(FMath::Loge(static_cast<double>(Unit.Health.Maximum) + 1.0));
 	const FVector2f Size(static_cast<float>(Cells * CellSize), static_cast<float>(3.0 * CellSize));
 
-	const FBoxSphereBounds Bounds = CDO.AgentMesh->GetBounds().TransformBy(CDO.Offset);
-	const float OffsetZ = static_cast<float>((Bounds.Origin.Z + Bounds.BoxExtent.Z - Unit.Collider.Height * 0.5 - Unit.Collider.Radius) * Unit.Scaling.Scale);
-	const float ModelHalfHeight = static_cast<float>(Bounds.BoxExtent.Z * Unit.Scaling.Scale);
+	const FBoxSphereBounds3f Bounds = FBoxSphereBounds3f(CDO.AgentMesh->GetBounds()).TransformBy(CDO.Offset);
+	const float OffsetZ = (Bounds.Origin.Z + Bounds.BoxExtent.Z - Unit.Collider.Height * 0.5f - Unit.Collider.Radius) * Unit.Scaling.Scale;
+	const float ModelHalfHeight = Bounds.BoxExtent.Z * Unit.Scaling.Scale;
 
 	FVersionedNiagaraEmitterData* EmitterData = nullptr;
 	for (const FNiagaraEmitterHandle& Handle : System->GetEmitterHandles())
@@ -767,18 +771,19 @@ static bool BakeReleaseScene(AMassBattleUnitSource* Source, AActor* PreviewActor
 
 	auto* VAT = ReleaseScene::Output<UMassBattleATTDataAsset>(Folder, TEXT("VAT_Unit"), Assets);
 	auto* Mesh = ReleaseScene::Output<UStaticMesh>(Folder, TEXT("SM_Unit"), Assets);
+	// ResetInfo clears the prior bake's texture references. Assign this pass's outputs afterwards.
+	VAT->ResetInfo();
 	VAT->StaticMesh = Mesh;
 	VAT->Mode = EMassBattleATTMode::Bone;
 	VAT->BonePositionTexture = ReleaseScene::Output<UTexture2D>(Folder, TEXT("VAT_Unit_BonePosition"), Assets);
 	VAT->BoneRotationTexture = ReleaseScene::Output<UTexture2D>(Folder, TEXT("VAT_Unit_BoneRotation"), Assets);
-	VAT->BoneWeightTexture = ReleaseScene::Output<UTexture2D>(Folder, TEXT("VAT_Unit_BoneWeights"), Assets);
 	VAT->Modify();
 
 	const auto Clips = ReleaseScene::Sync(VAT, Parts, Source->AnimationBuckets);
-	if (!UMassBattleATTBakeLibrary::BakeSourceScene(VAT, Parts, 1.0f, BakeError)) return false;
+	if (!MassBattleSceneBake::BakeSourceScene(VAT, Parts, 1.0f, BakeError)) return false;
 
 	auto* Anim = UMassBattleFuncLibEd::CreateAnimDataTexture(VAT->Animations, Folder, TEXT("AnimDataTex_Unit"));
-	Assets.Append({ VAT, Mesh, Anim, VAT->GetBonePositionTexture(), VAT->GetBoneRotationTexture(), VAT->GetBoneWeightTexture() });
+	Assets.Append({ VAT, Mesh, Anim, VAT->GetBonePositionTexture(), VAT->GetBoneRotationTexture() });
 
 	const auto* ExportSettings = GetDefault<UMassBattleUnitSourceSettings>();
 	auto* Master = (Source->VATMasterMaterialOverride.IsNull() ? ExportSettings->VATMasterMaterial : Source->VATMasterMaterialOverride).LoadSynchronous();
@@ -812,7 +817,7 @@ static bool BakeReleaseScene(AMassBattleUnitSource* Source, AActor* PreviewActor
 	auto* CDO = CastChecked<AMassBattleAgentRenderer>(RendererBP->GeneratedClass->GetDefaultObject());
 	RendererBP->Modify();
 	CDO->Modify();
-	CDO->Offset = FTransform::Identity;
+	CDO->Offset = FTransform3f::Identity;
 	CDO->NumCombinations = 1;
 	CDO->NumGroupSlots = 1;
 	CDO->SlotCombinationMap = TArray<int32>({ 1 });
@@ -845,7 +850,21 @@ static bool BakeReleaseScene(AMassBattleUnitSource* Source, AActor* PreviewActor
 	Source->VATData = VAT;
 	ApplyUnitHealthBarPolicy(NewNS, Unit, *CDO, false);
 	Unit.Visualize.RendererClass = RendererBP->GeneratedClass.Get();
-	Unit.AnimShared.AnimData = UMassBattleFuncLibEd::CreateAnimsDataFromSequences(VAT, Clips);
+	FAnimsData& AnimData = Unit.AnimShared.AnimData;
+	AnimData = UMassBattleFuncLibEd::CreateAnimsDataFromSequences(VAT, Clips);
+	// Scene VAT has one renderer combination, including a static scene with no animation clips.
+	if (VAT->AnimSequences.IsEmpty())
+	{
+		AnimData.Tables.ResetToEmpty();
+		AnimData.Tables.NumMaps = 1;
+		AnimData.Tables.CombinationToMap[0] = 0;
+	}
+	else if (!AnimationHelpers::BuildPayloadFromEntries(AnimData))
+	{
+		BakeError = FString::Printf(TEXT("Cannot build the animation map for %s"), *VAT->GetPathName());
+		return false;
+	}
+	FMassBattleAgentCreatorCore::SyncPlaybackFlags(Unit);
 	return true;
 }
 
@@ -883,7 +902,8 @@ static FBox SourceBounds(UBlueprint* Blueprint)
 	return Bounds;
 }
 
-static TArray<TSharedPtr<FJsonValue>> AxesJson(const FVector& V)
+template<typename T>
+static TArray<TSharedPtr<FJsonValue>> AxesJson(const UE::Math::TVector<T>& V)
 {
 	return { MakeShared<FJsonValueNumber>(V.X), MakeShared<FJsonValueNumber>(V.Y), MakeShared<FJsonValueNumber>(V.Z) };
 }
@@ -932,7 +952,7 @@ static int32 GetSkinRootJointIndex(const GLTF::FAsset& Scene, const GLTF::FSkinI
 }
 
 static AMassBattleUnitSource* ImportReleaseModel(AMassBattleUnitSource* Source, const FString& Model,
-	const FJsonObject& Cfg, const FString& PoseClip, TOptional<FVector> Origin, TArray<UObject*>& Imported, FString& Error)
+	const FJsonObject& Cfg, const FString& PoseClip, TArray<UObject*>& Imported, FString& Error)
 {
 	auto* Blueprint = CastChecked<UBlueprint>(Source->GetSourceAsset());
 	const FString SceneFolder = Cfg.GetStringField(TEXT("shared_models_root")) / LexToString(FMD5Hash::HashFile(*Model));
@@ -1089,25 +1109,178 @@ static AMassBattleUnitSource* ImportReleaseModel(AMassBattleUnitSource* Source, 
 	Source->VATDriver = FComponentReference();
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
 	FKismetEditorUtilities::CompileBlueprint(Blueprint);
-	Source = AMassBattleUnitSource::Resolve(Blueprint);
+	return AMassBattleUnitSource::Resolve(Blueprint);
+}
 
-	// Earlier confirmed payloads store the model and scale but no pivot.
-	if (!Origin.IsSet())
+static bool IsStyleRow(const FMassBattleNotifyAction& Row)
+{
+	return Row.Action == ENotifyAction::SpawnFx || Row.Action == ENotifyAction::SpawnSound;
+}
+
+// Preserve every individual effect, including repeated rows with different sockets or delays.
+// Fill the existing style slots in order so unrelated notifications keep their relative order.
+static void SetStyleRows(FNotifyShared& Table, const TArray<FMassBattleNotifyAction>& Style)
+{
+	int32 Next = 0;
+	for (int32 I = 0; I < Table.Actions.Num();)
 	{
-		const FBox Bounds = SourceBounds(Blueprint);
-		if (!Bounds.IsValid)
+		auto& Row = Table.Actions[I];
+		if (!IsStyleRow(Row)) ++I;
+		else if (Style.IsValidIndex(Next))
 		{
-			Error = TEXT("No displayed BP geometry for ") + Model;
-			return nullptr;
+			Row = Style[Next++];
+			++I;
 		}
-		Origin = FVector(Bounds.GetCenter().X, Bounds.GetCenter().Y, Bounds.Min.Z);
+		else Table.Actions.RemoveAt(I);
 	}
-	Source->Model->SetRelativeLocation(-Origin.GetValue());
-	Source->TurretPivot->SetRelativeLocation(Source->TurretPivot->GetRelativeLocation() - Origin.GetValue());
-	return Source;
+	while (Next < Style.Num()) Table.Actions.Add(Style[Next++]);
+}
+
+static FString StyleAsset(const FMassBattleNotifyAction& Row)
+{
+	if (Row.Action == ENotifyAction::SpawnSound) return Row.Sound.SoftSound.ToString();
+	if (!Row.Fx.RendererClass.IsNull()) return Row.Fx.RendererClass.ToString();
+	if (!Row.Fx.SoftNiagaraAsset.IsNull()) return Row.Fx.SoftNiagaraAsset.ToString();
+	return Row.Fx.SoftCascadeAsset.ToString();
+}
+
+static FString DescribeStyle(const FNotifyShared& Source, const FNotifyShared* Mass)
+{
+	const FNotifyShared& Table = Mass ? *Mass : Source;
+	auto Result = MakeSuccess();
+	Result->SetBoolField(TEXT("has_mass"), Mass != nullptr);
+	Result->SetBoolField(TEXT("different"), Mass && Mass->Actions.FilterByPredicate(IsStyleRow) != Source.Actions.FilterByPredicate(IsStyleRow));
+	Result->SetBoolField(TEXT("enabled"), Table.bEnable);
+	Result->SetBoolField(TEXT("source_enabled"), Source.bEnable);
+	TArray<TSharedPtr<FJsonValue>> Rows;
+	for (int32 I = 0; I < Table.Actions.Num(); ++I)
+	{
+		const auto& Row = Table.Actions[I];
+		if (!IsStyleRow(Row)) continue;
+		auto Item = MakeShared<FJsonObject>();
+		Item->SetNumberField(TEXT("index"), I);
+		Item->SetStringField(TEXT("action"), StaticEnum<ENotifyAction>()->GetNameStringByValue(int64(Row.Action)));
+		Item->SetStringField(TEXT("source"), StaticEnum<ENotifySource>()->GetNameStringByValue(int64(Row.Source)));
+		Item->SetStringField(TEXT("family"), StaticEnum<ENotifyEventFamily>()->GetNameStringByValue(int64(Row.EventFamily)));
+		Item->SetNumberField(TEXT("mask"), Row.EventStageMask);
+		Item->SetStringField(TEXT("name"), Row.Name.ToString());
+		Item->SetStringField(TEXT("asset"), StyleAsset(Row));
+		if (Row.Action == ENotifyAction::SpawnFx)
+		{
+			Item->SetNumberField(TEXT("style"), Row.Fx.StyleType_Index);
+			Item->SetBoolField(TEXT("target"), Row.Fx.SpawnOrigin == ESpawnOrigin::AtTarget);
+			Item->SetBoolField(TEXT("enabled"), Row.Fx.bEnable);
+		}
+		else
+		{
+			Item->SetNumberField(TEXT("volume"), Row.Sound.Volume);
+			Item->SetBoolField(TEXT("target"), Row.Sound.SpawnOrigin == EPlaySoundOrigin_Attack::PlaySound3D_AtTarget);
+			Item->SetBoolField(TEXT("enabled"), Row.Sound.bEnable);
+		}
+		Rows.Add(MakeShared<FJsonValueObject>(Item));
+	}
+	Result->SetArrayField(TEXT("rows"), Rows);
+	return ToJsonString(Result);
+}
+
+static void EditStyleRows(TArray<FMassBattleNotifyAction>& Rows, const TArray<TSharedPtr<FJsonValue>>& Changes)
+{
+	TSet<int32> Removed;
+	for (const auto& Value : Changes)
+	{
+		const auto& Change = Value->AsObject();
+		int32 Index = Change->GetIntegerField(TEXT("index"));
+		if (Index == INDEX_NONE)
+		{
+			const int64 Family = StaticEnum<ENotifyEventFamily>()->GetValueByNameString(Change->GetStringField(TEXT("family")));
+			const FString Action = Change->GetStringField(TEXT("action"));
+			Index = Rows.AddDefaulted();
+			auto& NewRow = Rows[Index];
+			NewRow.Source = ENotifySource::Event;
+			NewRow.EventFamily = ENotifyEventFamily(Family);
+			NewRow.EventStageMask = Change->GetIntegerField(TEXT("mask"));
+			const bool bTarget = Change->GetBoolField(TEXT("target"));
+			if (Action == TEXT("SpawnFx"))
+			{
+				NewRow.Action = ENotifyAction::SpawnFx;
+				NewRow.Fx.SpawnOrigin = bTarget ? ESpawnOrigin::AtTarget : ESpawnOrigin::AtSelf;
+				NewRow.Fx.bLockstepNetworked = false;
+			}
+			else
+			{
+				NewRow.Action = ENotifyAction::SpawnSound;
+				NewRow.Sound.SpawnOrigin = bTarget ? EPlaySoundOrigin_Attack::PlaySound3D_AtTarget : EPlaySoundOrigin_Attack::PlaySound3D_AtSelf;
+				if (NewRow.EventFamily == ENotifyEventFamily::Select || NewRow.EventFamily == ENotifyEventFamily::Appear)
+					NewRow.Sound.SpawnOrigin = EPlaySoundOrigin_Attack::PlaySound2D;
+			}
+		}
+
+		bool bRemove = false;
+		if (Change->TryGetBoolField(TEXT("remove"), bRemove) && bRemove)
+		{
+			Removed.Add(Index);
+			continue;
+		}
+		auto& Row = Rows[Index];
+		FString Asset;
+		const bool bSetAsset = Change->TryGetStringField(TEXT("asset"), Asset) && Asset != StyleAsset(Row);
+		if (Row.Action == ENotifyAction::SpawnFx)
+		{
+			Change->TryGetNumberField(TEXT("style"), Row.Fx.StyleType_Index);
+			if (!bSetAsset) continue;
+			Row.Fx.RendererClass = TSoftClassPtr<AMassBattleFxRenderer>(FSoftObjectPath(Asset));
+			Row.Fx.SoftNiagaraAsset.Reset();
+			Row.Fx.SoftCascadeAsset.Reset();
+			Row.Fx.NiagaraAsset = nullptr;
+			Row.Fx.CascadeAsset = nullptr;
+		}
+		else
+		{
+			Change->TryGetNumberField(TEXT("volume"), Row.Sound.Volume);
+			if (!bSetAsset) continue;
+			Row.Sound.SoftSound = TSoftObjectPtr<USoundBase>(FSoftObjectPath(Asset));
+			Row.Sound.Sound = nullptr;
+		}
+	}
+	for (int32 I = Rows.Num() - 1; I >= 0; --I)
+		if (Removed.Contains(I)) Rows.RemoveAt(I);
 }
 } // namespace MassBattleUnitMCP
 
+FString UMassBattleUnitMCPApi::MCP_UnitStyle(const FString& UnitPath, const FString& SourcePath, const FString& EditsJson, bool bSaveAssets)
+{
+	using namespace MassBattleUnitMCP;
+	auto* BP = LoadObject<UBlueprint>(nullptr, *NormalizeObjectPath(SourcePath), nullptr, LOAD_NoWarn);
+	auto* Source = AMassBattleUnitSource::Resolve(BP);
+	const FString UnitObject = NormalizeObjectPath(UnitPath);
+	auto* Unit = LoadObject<UMassBattleAgentConfigDataAsset>(nullptr, *UnitObject, nullptr, LOAD_NoWarn);
+	auto* Mass = Unit ? &Unit->NotifyShared : nullptr;
+	auto& SourceTable = Source->UnitData->NotifyShared;
+	const auto Edits = ParseObject(EditsJson);
+	const TArray<TSharedPtr<FJsonValue>>* Changes = nullptr;
+	if (!Edits->TryGetArrayField(TEXT("changes"), Changes)) return DescribeStyle(SourceTable, Mass);
+	auto Edited = Mass ? Mass->Actions : SourceTable.Actions;
+	EditStyleRows(Edited, *Changes);
+	const auto Style = Edited.FilterByPredicate(IsStyleRow);
+	if (SourceTable.Actions.FilterByPredicate(IsStyleRow) != Style)
+	{
+		Source->UnitData->Modify();
+		// Matching tables can apply removals in place without moving later style rows across gameplay rows.
+		if (Mass && SourceTable.Actions != Mass->Actions) SetStyleRows(SourceTable, Style);
+		else SourceTable.Actions = Edited;
+		FBlueprintEditorUtils::MarkBlueprintAsModified(BP);
+		FKismetEditorUtilities::CompileBlueprint(BP);
+		Source = AMassBattleUnitSource::Resolve(BP);
+		if (bSaveAssets && !SaveAsset(BP)) return Failure(TEXT("Cannot save ") + SourcePath);
+	}
+	if (Mass && Edited != Mass->Actions)
+	{
+		Unit->Modify();
+		Mass->Actions = MoveTemp(Edited);
+		if (bSaveAssets && !SaveAsset(Unit)) return Failure(TEXT("Cannot save ") + UnitPath);
+	}
+	return DescribeStyle(Source->UnitData->NotifyShared, Mass);
+}
 
 FString UMassBattleUnitMCPApi::DestroySourceUnit(AMassBattleUnitSource* Source)
 {
@@ -1122,12 +1295,12 @@ FString UMassBattleUnitMCPApi::DestroySourceUnit(AMassBattleUnitSource* Source)
 	return MassBattleUnitMCP::ToJsonString(MassBattleUnitMCP::MakeSuccess());
 }
 
-FString UMassBattleUnitMCPApi::MCP_UnitUpdateSource(const FString& SourcePath, bool bSaveAssets)
+FString UMassBattleUnitMCPApi::MCP_UnitUpdateSource(const FString& SourcePath, bool bSaveAssets, bool bPreserveStyle)
 {
-	return UpdateSource(AMassBattleUnitSource::Resolve(LoadObject<UBlueprint>(nullptr, *MassBattleUnitMCP::NormalizeObjectPath(SourcePath))), bSaveAssets);
+	return UpdateSource(AMassBattleUnitSource::Resolve(LoadObject<UBlueprint>(nullptr, *MassBattleUnitMCP::NormalizeObjectPath(SourcePath))), bSaveAssets, true, bPreserveStyle);
 }
 
-FString UMassBattleUnitMCPApi::UpdateSource(AMassBattleUnitSource* Source, bool bSaveAssets, bool bRebakeVAT)
+FString UMassBattleUnitMCPApi::UpdateSource(AMassBattleUnitSource* Source, bool bSaveAssets, bool bRebakeVAT, bool bPreserveStyle)
 {
 	const FString Destination = Source->ExportPath.IsEmpty()
 		? GetDefault<UMassBattleUnitSourceSettings>()->ExportRoot / Source->GetSourceAsset()->GetName()
@@ -1162,17 +1335,30 @@ FString UMassBattleUnitMCPApi::UpdateSource(AMassBattleUnitSource* Source, bool 
 	bool bCreated = false;
 	if (!ExportedUnit)
 	{
-		ExportedUnit = DuplicateObject<UMassBattleAgentConfigDataAsset>(ExportData, CreatePackage(*Destination), *Name);
-		ExportedUnit->SetFlags(RF_Public | RF_Standalone);
+		// The source is a blueprint default subobject. The exported unit is a standalone asset.
+		FObjectDuplicationParameters Params(ExportData, CreatePackage(*Destination));
+		Params.DestName = FName(*Name);
+		Params.FlagMask &= ~(RF_ArchetypeObject | RF_DefaultSubObject);
+		ExportedUnit = static_cast<UMassBattleAgentConfigDataAsset*>(StaticDuplicateObjectEx(Params));
+		ExportedUnit->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
 		FAssetRegistryModule::AssetCreated(ExportedUnit);
 		bCreated = true;
 	}
 	else
 	{
 		ExportedUnit->Modify();
+		auto& Table = ExportedUnit->NotifyShared;
+		const bool bStyleEnabled = Table.bEnable;
+		const auto Style = bPreserveStyle ? Table.Actions.FilterByPredicate(MassBattleUnitMCP::IsStyleRow) : TArray<FMassBattleNotifyAction>();
 		UEngine::FCopyPropertiesForUnrelatedObjectsParams CopyOptions;
 		CopyOptions.bDoDelta = false;
 		UEngine::CopyPropertiesForUnrelatedObjects(ExportData, ExportedUnit, CopyOptions);
+		if (bPreserveStyle)
+		{
+			MassBattleUnitMCP::SetStyleRows(Table, Style);
+			// The master switch also gates gameplay rows such as projectiles. Those follow the BP.
+			if (Table.Actions.Num() == Style.Num()) Table.bEnable = bStyleEnabled;
+		}
 		ExportedUnit->MarkPackageDirty();
 	}
 	if (bBakeVAT && Source->VATData) ExportedUnit->Animating.SampleRate = FMath::RoundToInt(Source->VATData->SampleRate);
@@ -1242,7 +1428,7 @@ FString UMassBattleUnitMCPApi::MCP_UnitMergeUpdate(const FString& UnitPath, cons
 	{
 		FString PoseClip, Error;
 		MergeRoot->TryGetStringField(TEXT("pose_clip"), PoseClip);
-		Source = MassBattleUnitMCP::ImportReleaseModel(Source, Model, *(ImportCfg ? ImportCfg : MassBattleUnitMCP::LoadDefaultModelImportConfig()), PoseClip, Origin, Imported, Error);
+		Source = MassBattleUnitMCP::ImportReleaseModel(Source, Model, *(ImportCfg ? ImportCfg : MassBattleUnitMCP::LoadDefaultModelImportConfig()), PoseClip, Imported, Error);
 		if (!Source) return MassBattleUnitMCP::Failure(Error);
 		Unit = Source->UnitData;
 	}
@@ -1256,6 +1442,12 @@ FString UMassBattleUnitMCPApi::MCP_UnitMergeUpdate(const FString& UnitPath, cons
 
 	if (Source)
 	{
+		if (Origin.IsSet())
+		{
+			const FVector Offset = -Origin.GetValue() - Source->Model->GetRelativeLocation();
+			Source->Model->SetRelativeLocation(-Origin.GetValue());
+			Source->TurretPivot->SetRelativeLocation(Source->TurretPivot->GetRelativeLocation() + Offset);
+		}
 		if (bHasBpScale)
 		{
 			Source->Modify();
@@ -1410,11 +1602,17 @@ FString UMassBattleUnitMCPApi::MCP_UnitGet(const FString& UnitPath, const FStrin
 	bool bModelSize = false;
 	if (Options->TryGetBoolField(TEXT("model_size"), bModelSize) && bModelSize)
 	{
-		FVector MeshSize = FVector::ZeroVector;
-		const FVector Rendered = Source
-			? MassBattleUnitMCP::SourceBounds(CastChecked<UBlueprint>(TargetAsset)).GetSize()
-			: MassBattleUnitMCP::ModelSize(*Unit, &MeshSize);
-		if (Source) MeshSize = Rendered / Source->GetRootComponent()->GetRelativeScale3D().GetAbs();
+		FVector3f MeshSize;
+		FVector3f Rendered;
+		if (Source)
+		{
+			Rendered = FVector3f(MassBattleUnitMCP::SourceBounds(CastChecked<UBlueprint>(TargetAsset)).GetSize());
+			MeshSize = Rendered / FVector3f(Source->GetRootComponent()->GetRelativeScale3D()).GetAbs();
+		}
+		else
+		{
+			Rendered = MassBattleUnitMCP::ModelSize(*Unit, MeshSize);
+		}
 		Root->SetArrayField(TEXT("mesh_xyz_uu"), MassBattleUnitMCP::AxesJson(MeshSize));
 		Root->SetArrayField(TEXT("rendered_xyz_uu"), MassBattleUnitMCP::AxesJson(Rendered));
 	}

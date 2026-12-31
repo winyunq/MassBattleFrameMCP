@@ -35,7 +35,7 @@ public:
 	TSoftObjectPtr<UNiagaraSystem> NiagaraSystemTemplate = TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(TEXT("/Game/Unit/Shared/Renderer/HealthBars/NS_RTS_AgentTemplate.NS_RTS_AgentTemplate")));
 
 	UPROPERTY(Config, EditAnywhere, Category="Export|Templates")
-	TSoftObjectPtr<UBlueprint> RendererBlueprintTemplate = TSoftObjectPtr<UBlueprint>(FSoftObjectPath(TEXT("/MassBattle/Core/AgentRenderer/BP_AgentRenderer_Template.BP_AgentRenderer_Template")));
+	TSoftObjectPtr<UBlueprint> RendererBlueprintTemplate = TSoftObjectPtr<UBlueprint>(FSoftObjectPath(TEXT("/MassBattle/Core/Templates/BP_AgentRenderer_Template.BP_AgentRenderer_Template")));
 
 	UPROPERTY(Config, EditAnywhere, Category="Export|Templates")
 	TSoftObjectPtr<UMaterialInterface> VATMasterMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/MassBattle/Core/AgentRenderer/VAT/M_VATMaster.M_VATMaster")));

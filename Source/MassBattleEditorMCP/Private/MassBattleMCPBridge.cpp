@@ -274,7 +274,8 @@ FString UMassBattleMCPBridge::InternalExecuteCommand(const FString& CommandType,
 	if (CommandType == TEXT("MCP_UnitGet")) { return UMassBattleUnitMCPApi::MCP_UnitGet(StringParam(Params, TEXT("UnitPath")), JsonParam(Params, TEXT("OptionsJson"))); }
 	if (CommandType == TEXT("MCP_UnitGetSchema")) { return UMassBattleUnitMCPApi::MCP_UnitGetSchema(JsonParam(Params, TEXT("OptionsJson"))); }
 	if (CommandType == TEXT("MCP_UnitExport")) { return UMassBattleUnitMCPApi::MCP_UnitExport(JsonParam(Params, TEXT("OptionsJson"))); }
-	if (CommandType == TEXT("MCP_UnitUpdateSource")) { return UMassBattleUnitMCPApi::MCP_UnitUpdateSource(StringParam(Params, TEXT("SourcePath")), BoolParam(Params, TEXT("bSaveAssets"), true)); }
+	if (CommandType == TEXT("MCP_UnitUpdateSource")) { return UMassBattleUnitMCPApi::MCP_UnitUpdateSource(StringParam(Params, TEXT("SourcePath")), BoolParam(Params, TEXT("bSaveAssets"), true), BoolParam(Params, TEXT("bPreserveStyle"), true)); }
+	if (CommandType == TEXT("MCP_UnitStyle")) { return UMassBattleUnitMCPApi::MCP_UnitStyle(StringParam(Params, TEXT("UnitPath")), StringParam(Params, TEXT("SourcePath")), JsonParam(Params, TEXT("EditsJson")), BoolParam(Params, TEXT("bSaveAssets"))); }
 	if (CommandType == TEXT("MCP_UnitMergeUpdate")) { return UMassBattleUnitMCPApi::MCP_UnitMergeUpdate(StringParam(Params, TEXT("UnitPath")), JsonParam(Params, TEXT("UnitDataJson")), BoolParam(Params, TEXT("bSaveAssets"))); }
 	if (CommandType == TEXT("MCP_UnitCreate")) { return UMassBattleUnitMCPApi::MCP_UnitCreate(JsonParam(Params, TEXT("CreateSpecJson")), BoolParam(Params, TEXT("bSaveAssets"), true)); }
 	if (CommandType == TEXT("MCP_UnitFindAssets")) { return UMassBattleUnitMCPApi::MCP_UnitFindAssets(JsonParam(Params, TEXT("QueryJson"))); }

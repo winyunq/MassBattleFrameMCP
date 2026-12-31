@@ -61,8 +61,6 @@ public class MassBattleEditorMCP : ModuleRules
 				"Settings",
 				"Niagara",
 				"NiagaraEditor",
-				"MassBattleATT",
-				"MassBattleATTEditor",
 				"AnimationBlueprintLibrary",
 				"MaterialEditor",
 				"StructUtils",

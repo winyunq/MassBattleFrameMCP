@@ -28,7 +28,7 @@ public:
 	 * @pre Source != nullptr, Source->HasAnyFlags(RF_ClassDefaultObject), Source->UnitData != nullptr, and Source->GetSourceAsset() is a valid UBlueprint*.
 	 * @note Makes zero assumptions about Model, ModelSpace, Muzzle, Idle, meshes, or materials; an empty Source Actor exports a valid empty Unit. Downstream FX/extension consumers query sockets as needed.
 	 */
-	static FString UpdateSource(class AMassBattleUnitSource* Source, bool bSaveAssets, bool bRebakeVAT = true);
+	static FString UpdateSource(class AMassBattleUnitSource* Source, bool bSaveAssets, bool bRebakeVAT = true, bool bPreserveStyle = false);
 	static FString DestroySourceUnit(class AMassBattleUnitSource* Source);
 
 	/**
@@ -127,16 +127,19 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "MassBattleEditorMCP|Unit")
 	static FString MCP_UnitCreate(const FString& CreateSpecJson, bool bSaveAssets);
 	/**
-	 * @brief 将 BP_Source 蓝图所见即所得地 1:1 导出为运行时 Mass 单位资产。
-	 * @details 全量复制 BP_Source 的几何、挂点与 UnitData 至 ExportPath 指定的 ExportedUnit，不做差量过滤，也不叠加任何隐式后处理。
+	 * @brief 将 BP_Source 导出为运行时 Mass 单位资产。
 	 * @param SourcePath AMassBattleUnitSource 蓝图资产路径。
 	 * @param bSaveAssets 为 true 时保存导出的单位与关联烘焙资产。
+	 * @param bPreserveStyle 增量更新已存在的单位时保留其音效和特效通知行。
 	 * @pre SourcePath 指向有效的 BP_Source 蓝图，且其内部组件、UnitData 与 ExportPath 已由调用方装配完毕。
-	 * @post ExportedUnit 的全部属性与 BP_Source 保持 1:1 一致。
 	 * @return 包含导出目标路径与执行状态的 JSON 字符串。
 	**/
 	UFUNCTION(BlueprintCallable, Category = "MassBattleEditorMCP|Unit")
-	static FString MCP_UnitUpdateSource(const FString& SourcePath, bool bSaveAssets);
+	static FString MCP_UnitUpdateSource(const FString& SourcePath, bool bSaveAssets, bool bPreserveStyle = false);
+
+	/** {} reads the current style. Submit changes indexed by the original NotifyShared.Actions rows to sync both assets. */
+	UFUNCTION(BlueprintCallable, Category = "MassBattleEditorMCP|Unit")
+	static FString MCP_UnitStyle(const FString& UnitPath, const FString& SourcePath, const FString& EditsJson, bool bSaveAssets);
 
 	/** Move a unit asset into a dated trash folder after reporting referencers. */
 	UFUNCTION(BlueprintCallable, Category = "MassBattleEditorMCP|Unit")
