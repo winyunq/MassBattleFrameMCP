@@ -31,6 +31,10 @@ public:
 	static FString UpdateSource(class AMassBattleUnitSource* Source, bool bSaveAssets, bool bRebakeVAT = true, bool bPreserveStyle = false);
 	static FString DestroySourceUnit(class AMassBattleUnitSource* Source);
 
+	/** Refresh only the exported turret and fire fragments from the source blueprint defaults. */
+	UFUNCTION(BlueprintCallable, Category = "MassBattleEditorMCP|Unit")
+	static void BakeUnitTurret(AMassBattleUnitSource* Source, class UMassBattleAgentConfigDataAsset* Unit);
+
 	/**
 	 * @brief unit_list Lists unit configurations in content folders / 列出内容目录下的单位配置。
 	 * @details A batch edit needs to start with existing unit configurations. The scan can leave their values unloaded when all the caller needs is paths, or include balance values for a roster comparison. / 批量编辑先要圈定现有单位。只需要路径时可以省去加载数值，做全军数值对照时同一次扫描还能带出数值。

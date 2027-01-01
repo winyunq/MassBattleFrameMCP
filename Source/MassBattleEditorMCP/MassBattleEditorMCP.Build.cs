@@ -47,6 +47,7 @@ public class MassBattleEditorMCP : ModuleRules
 			new string[]
 			{
 				"CoreUObject",
+				"MassBattleSingleTurretRuntime",
 				"Engine",
 				"InputCore",
 				"Slate",

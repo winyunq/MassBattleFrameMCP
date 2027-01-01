@@ -48,6 +48,9 @@
 #include "FuncLibs/MassBattleFuncLibEd.h"
 #include "MassBattleMCPBridge.h"
 #include "MassBattleUnitSource.h"
+#include "MBSTMobileFireProfile.h"
+#include "MBSTSingleTurretAsset.h"
+#include "DataAssets/MassBattleProjectileConfigDataAsset.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
@@ -1312,6 +1315,61 @@ FString UMassBattleUnitMCPApi::DestroySourceUnit(AMassBattleUnitSource* Source)
 	return MassBattleUnitMCP::ToJsonString(MassBattleUnitMCP::MakeSuccess());
 }
 
+void UMassBattleUnitMCPApi::BakeUnitTurret(AMassBattleUnitSource* Source, UMassBattleAgentConfigDataAsset* Unit)
+{
+	UMBSTSingleTurretAsset* SourceLayout = nullptr;
+	for (const FInstancedStruct& Entry : Source->UnitData->ExtraData.MutableSharedFragments)
+		if (const auto* Shared = Entry.GetPtr<FMBSTSingleTurretShared>())
+			SourceLayout = Shared->Layout;
+	if (!SourceLayout) return;
+
+	for (FInstancedStruct& Entry : Unit->ExtraData.MutableSharedFragments)
+	{
+		if (auto* Fire = Entry.GetMutablePtr<FMBSTMobileFireShared>())
+		{
+			if (Fire->bSpawnMassBattleProjectile && !Fire->ProjectileConfig && Fire->Profile)
+				Fire->ProjectileConfig = Fire->Profile->ProjectileConfig;
+		}
+		auto* Shared = Entry.GetMutablePtr<FMBSTSingleTurretShared>();
+		if (!Shared) continue;
+
+		// The release mesh bakes the complete source scene. Keep the authored layout in model space.
+		auto* Layout = NewObject<UMBSTSingleTurretAsset>(Unit, TEXT("TurretLayout"), RF_Transactional, SourceLayout);
+		const auto* Renderer = Unit->Visualize.RendererClass.LoadSynchronous()->GetDefaultObject<AMassBattleAgentRenderer>();
+		Layout->ArticulatedMesh = Renderer->AgentMesh;
+		Layout->VATDataAsset = Renderer->BoneAnimDataAsset;
+		const FTransform3f Root(Source->GetRootComponent()->GetRelativeTransform());
+		const FTransform3f Model = FTransform3f(Source->Model->GetRelativeTransform()) * Root;
+		const FTransform3f Turret = FTransform3f(Source->TurretPivot->GetRelativeTransform()) * Root;
+		const FTransform3f Barrel = FTransform3f(Source->BarrelPivot->GetRelativeTransform()) * Turret;
+		const bool bHasMuzzleMarker = !Source->Muzzle->GetRelativeLocation().IsNearlyZero();
+		Layout->MuzzleTransformObjectSpace = bHasMuzzleMarker
+			? FTransform3f(Source->Muzzle->GetRelativeTransform()) * Barrel
+			: SourceLayout->MuzzleTransformObjectSpace * Model;
+		Layout->MuzzleTransformObjectSpace.SetScale3D(SourceLayout->MuzzleTransformObjectSpace.GetScale3D());
+		if (!Source->BarrelPivot->GetRelativeLocation().IsNearlyZero())
+		{
+			Layout->TurretPivotObjectSpace = Turret.GetLocation();
+			Layout->BarrelPivotObjectSpace = Barrel.GetLocation();
+		}
+		else
+		{
+			// A source with only a muzzle socket retains the layout's joint spacing relative to that socket.
+			const FVector3f Origin = SourceLayout->MuzzleTransformObjectSpace.GetLocation();
+			const FVector3f Muzzle = Layout->MuzzleTransformObjectSpace.GetLocation();
+			Layout->TurretPivotObjectSpace = Muzzle + Model.TransformVector(SourceLayout->TurretPivotObjectSpace - Origin);
+			Layout->BarrelPivotObjectSpace = Muzzle + Model.TransformVector(SourceLayout->BarrelPivotObjectSpace - Origin);
+		}
+		Layout->TurretAxisObjectSpace = Model.TransformVectorNoScale(SourceLayout->TurretAxisObjectSpace);
+		Layout->BarrelAxisObjectSpace = Model.TransformVectorNoScale(SourceLayout->BarrelAxisObjectSpace);
+		Layout->BarrelForwardAxisObjectSpace = Model.TransformVectorNoScale(SourceLayout->BarrelForwardAxisObjectSpace);
+		Layout->MaximumRecoilDistance *= Model.TransformVector(SourceLayout->BarrelForwardAxisObjectSpace).Size();
+		for (FVector3f& Offset : Layout->SalvoMuzzleOffsets) Offset *= Model.GetScale3D();
+		Shared->Layout = Layout;
+	}
+	Unit->MarkPackageDirty();
+}
+
 FString UMassBattleUnitMCPApi::MCP_UnitUpdateSource(const FString& SourcePath, bool bSaveAssets, bool bPreserveStyle)
 {
 	return UpdateSource(AMassBattleUnitSource::Resolve(LoadObject<UBlueprint>(nullptr, *MassBattleUnitMCP::NormalizeObjectPath(SourcePath))), bSaveAssets, true, bPreserveStyle);
@@ -1378,6 +1436,7 @@ FString UMassBattleUnitMCPApi::UpdateSource(AMassBattleUnitSource* Source, bool 
 		}
 		ExportedUnit->MarkPackageDirty();
 	}
+	BakeUnitTurret(Source, ExportedUnit);
 	if (bBakeVAT && Source->VATData) ExportedUnit->Animating.SampleRate = FMath::RoundToInt(Source->VATData->SampleRate);
 	else if (UClass* RendererClass = ExportedUnit->Visualize.RendererClass.LoadSynchronous())
 	{
