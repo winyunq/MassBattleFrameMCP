@@ -442,18 +442,11 @@ static TArray<FMassBattleScenePart> PartsFromActor(AActor* PreviewActor)
 	return Parts;
 }
 
-static FString AnimationTrackUid(UAnimSequence* Sequence, FString* OutLabel = nullptr)
+static FString AnimationTrackUid(UAnimSequence* Sequence)
 {
 	const auto* Import = Cast<UInterchangeAssetImportData>(Sequence->AssetImportData);
 	const auto* Factory = Import ? Import->GetStoredNode(Import->NodeUniqueID) : nullptr;
 	if (!Factory) return FString();
-	if (OutLabel)
-	{
-		// Interchange prepends the source file stem to the glTF clip label.
-		// AnimationBuckets describes the clip, independent of the model name.
-		*OutLabel = Factory->GetDisplayLabel();
-		OutLabel->RemoveFromStart(FPaths::GetBaseFilename(Import->GetFirstFilename()));
-	}
 	TArray<FString> Uids;
 	Factory->GetTargetNodeUids(Uids);
 	for (const FString& Uid : Uids)
@@ -471,7 +464,8 @@ static bool ParseAnimationIndex(const FString& TrackUid, int32& OutIndex)
 
 // Interchange stores the source animation index at the end of each track UID.
 // The same clip has different asset names on different skeletons.
-static FFoundAnimSequences Sync(UMassBattleATTDataAsset* Data, TArray<FMassBattleScenePart>& Parts, const TMap<FName, FString>& AnimBuckets)
+static bool Sync(UMassBattleATTDataAsset* Data, TArray<FMassBattleScenePart>& Parts,
+	const TMap<FName, FString>& AnimBuckets, FFoundAnimSequences& Found, FString& BakeError)
 {
 	TArray<USkeleton*> Skeletons;
 	TSet<FName> Folders;
@@ -507,7 +501,9 @@ static FFoundAnimSequences Sync(UMassBattleATTDataAsset* Data, TArray<FMassBattl
 		}
 	}
 
-	FFoundAnimSequences Found;
+	// The Interchange track index addresses the original glTF animation. Its UE asset
+	// label is model-qualified and is unrelated to the animation bucket contract.
+	TMap<FString, TArray<FString>> ClipNamesBySource;
 	TArray<TObjectPtr<UAnimSequence>>* const Buckets[AnimationHelpers::NumLegacyBuckets] =
 	{
 		&Found.Idle, &Found.Move, &Found.Fall, &Found.Appear,
@@ -525,9 +521,29 @@ static FFoundAnimSequences Sync(UMassBattleATTDataAsset* Data, TArray<FMassBattl
 			Parts[I].Clips.Add(Track);
 			if (!Sequence) Sequence = Track;
 		}
-		FString Name = Sequence->GetName();
-		FString Label;
-		if (!AnimationTrackUid(Sequence, &Label).IsEmpty() && !Label.IsEmpty()) Name = Label;
+		FString Name;
+		if (Pair.Key >= 0)
+		{
+			const FString File = Sequence->AssetImportData->GetFirstFilename();
+			TArray<FString>& Names = ClipNamesBySource.FindOrAdd(File);
+			if (Names.IsEmpty())
+			{
+				GLTF::FAsset Scene;
+				GLTF::FFileReader().ReadFile(File, false, false, Scene);
+				for (const auto& Animation : Scene.Animations) Names.Add(Animation.Name);
+			}
+			if (!Names.IsValidIndex(Pair.Key))
+			{
+				BakeError = FString::Printf(TEXT("Missing source animation %d in %s"), Pair.Key, *File);
+				return false;
+			}
+			Name = Names[Pair.Key];
+		}
+		else
+		{
+			// Editor-authored sequences have no glTF track.
+			Name = Sequence->GetName();
+		}
 		auto MatchesBucket = [&](FName Key, bool bPrefix) -> bool
 		{
 			const FString* Raw = AnimBuckets.Find(Key);
@@ -555,7 +571,7 @@ static FFoundAnimSequences Sync(UMassBattleATTDataAsset* Data, TArray<FMassBattl
 		Entry.Phase = AnimationHelpers::PhaseOfBucket(Entry.Bucket);
 		Buckets[static_cast<int32>(Entry.Bucket)]->Add(Sequence);
 	}
-	return Found;
+	return true;
 }
 
 static void Surface(UMaterialInstanceConstant* MI, UMaterialInterface* Original, UMassBattleATTDataAsset* VAT, UTexture2D* Anim)
@@ -779,7 +795,8 @@ static bool BakeReleaseScene(AMassBattleUnitSource* Source, AActor* PreviewActor
 	VAT->BoneRotationTexture = ReleaseScene::Output<UTexture2D>(Folder, TEXT("VAT_Unit_BoneRotation"), Assets);
 	VAT->Modify();
 
-	const auto Clips = ReleaseScene::Sync(VAT, Parts, Source->AnimationBuckets);
+	FFoundAnimSequences Clips;
+	if (!ReleaseScene::Sync(VAT, Parts, Source->AnimationBuckets, Clips, BakeError)) return false;
 	if (!MassBattleSceneBake::BakeSourceScene(VAT, Parts, 1.0f, BakeError)) return false;
 
 	auto* Anim = UMassBattleFuncLibEd::CreateAnimDataTexture(VAT->Animations, Folder, TEXT("AnimDataTex_Unit"));
